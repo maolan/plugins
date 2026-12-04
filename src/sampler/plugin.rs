@@ -69,7 +69,7 @@ const PLUGIN_ID: &[u8] = b"rs.maolan.sampler\0";
 const PLUGIN_NAME: &[u8] = b"Maolan Sampler\0";
 const PLUGIN_VENDOR: &[u8] = b"Maolan\0";
 const PLUGIN_URL: &[u8] = b"\0";
-const PLUGIN_VERSION: &[u8] = b"0.1.0\0";
+const PLUGIN_VERSION: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
 const PLUGIN_DESCRIPTION: &[u8] = b"Polyphonic sample player\0";
 
 /// Process-wide counter handing out unique instance ids for bundle naming.

@@ -22,7 +22,9 @@ pub mod eq;
 pub mod flanger;
 pub mod formant;
 pub mod gate;
+pub mod invert;
 pub mod kick;
+pub mod lag;
 pub mod limiter;
 pub mod modeler;
 pub mod phaser;
@@ -47,7 +49,7 @@ struct PluginApi {
     create: CreateFn,
 }
 
-static PLUGINS: [PluginApi; 25] = [
+static PLUGINS: [PluginApi; 27] = [
     PluginApi {
         descriptor: eq::clap_descriptor_ptr,
         create: eq::clap_create_plugin,
@@ -59,6 +61,14 @@ static PLUGINS: [PluginApi; 25] = [
     PluginApi {
         descriptor: gate::clap_descriptor_ptr,
         create: gate::clap_create_plugin,
+    },
+    PluginApi {
+        descriptor: invert::clap_descriptor_ptr,
+        create: invert::clap_create_plugin,
+    },
+    PluginApi {
+        descriptor: lag::clap_descriptor_ptr,
+        create: lag::clap_create_plugin,
     },
     PluginApi {
         descriptor: limiter::clap_descriptor_ptr,
@@ -235,7 +245,7 @@ mod tests {
 
     #[test]
     fn factory_exports_unique_descriptors_including_new_effects() {
-        assert_eq!(unsafe { factory_get_plugin_count(null()) }, 25);
+        assert_eq!(unsafe { factory_get_plugin_count(null()) }, 27);
         let mut ids = HashSet::new();
         for index in 0..PLUGINS.len() as u32 {
             let descriptor = unsafe { factory_get_plugin_descriptor(null(), index) };
@@ -248,5 +258,8 @@ mod tests {
         }
         assert!(ids.contains("rs.maolan.transient"));
         assert!(ids.contains("rs.maolan.bitcrusher"));
+        assert!(ids.contains("rs.maolan.invert"));
+        assert!(ids.contains("rs.maolan.lag"));
+        assert!(ids.contains("rs.maolan.transient"));
     }
 }

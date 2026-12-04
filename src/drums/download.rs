@@ -31,7 +31,7 @@ fn kit_url(kit_name: &str) -> Option<&'static str> {
 
 fn cache_dir() -> PathBuf {
     let cache_base = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
-    cache_base.join("drums")
+    cache_base.join("maolan").join("drums")
 }
 
 fn kit_folder_name(kit_name: &str) -> String {

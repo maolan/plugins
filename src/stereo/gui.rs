@@ -4,7 +4,7 @@ use maolan_baseview::iced::{
     Alignment, Color, Element, Length, Point, Rectangle, Size, Task, Theme,
     alignment::{Horizontal, Vertical},
     mouse::Cursor,
-    widget::{canvas, checkbox, column, container, row, scrollable, text, toggler},
+    widget::{canvas, checkbox, column, container, row, scrollable, text},
 };
 #[cfg(target_os = "macos")]
 use maolan_clap::ffi::CLAP_WINDOW_API_COCOA;
@@ -210,9 +210,11 @@ fn view(state: &State) -> Element<'_, Message> {
     controls = controls.push(
         row![
             text("Gain").size(14),
-            text("Off").size(13),
-            toggler(state.shared.gain_on()).on_toggle(Message::ToggleGain),
-            text("On").size(13),
+            horizontal_multi_toggler(
+                ["Off", "On"],
+                usize::from(state.shared.gain_on()),
+                |index| { Message::ToggleGain(index == 1) }
+            ),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
@@ -267,9 +269,11 @@ fn view(state: &State) -> Element<'_, Message> {
     controls = controls.push(
         row![
             text("Delay").size(14),
-            text("Off").size(13),
-            toggler(state.shared.delay_on()).on_toggle(Message::ToggleDelay),
-            text("On").size(13),
+            horizontal_multi_toggler(
+                ["Off", "On"],
+                usize::from(state.shared.delay_on()),
+                |index| Message::ToggleDelay(index == 1),
+            ),
         ]
         .spacing(6)
         .align_y(Alignment::Center),
@@ -287,9 +291,11 @@ fn view(state: &State) -> Element<'_, Message> {
     controls = controls.push(
         row![
             text("Character").size(14),
-            text("Off").size(13),
-            toggler(state.shared.character_on()).on_toggle(Message::ToggleCharacter),
-            text("On").size(13),
+            horizontal_multi_toggler(
+                ["Off", "On"],
+                usize::from(state.shared.character_on()),
+                |index| Message::ToggleCharacter(index == 1),
+            ),
         ]
         .spacing(6)
         .align_y(Alignment::Center),

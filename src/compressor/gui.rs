@@ -953,7 +953,9 @@ fn threshold_curves(params: ThresholdCurveParams) -> Vec<SpectrumThresholdCurve<
             color: Some(Color::from_rgba(0.90, 0.93, 0.96, 0.90)),
             selected_color: Some(Color::from_rgba(0.90, 0.93, 0.96, 0.96)),
             width: 1.5,
-            selected_width: 1.5,
+            selected_width: 2.25,
+            selected_band: params.selected_band,
+            band_splits: params.splits.clone(),
             on_select: None,
             on_select_at: Some(Arc::new(move |freq| {
                 Message::SelectThresholdBand(
@@ -1013,7 +1015,9 @@ fn threshold_curves(params: ThresholdCurveParams) -> Vec<SpectrumThresholdCurve<
             color: Some(Color::from_rgba(1.0, 0.83, 0.10, 0.30)),
             selected_color: Some(Color::from_rgba(1.0, 0.83, 0.10, 0.44)),
             width: 1.0,
-            selected_width: 1.5,
+            selected_width: 2.0,
+            selected_band: params.selected_band,
+            band_splits: params.splits.clone(),
             on_select: None,
             on_select_at: Some(Arc::new(move |freq| {
                 Message::SelectThresholdBand(
@@ -1047,7 +1051,9 @@ fn threshold_curves(params: ThresholdCurveParams) -> Vec<SpectrumThresholdCurve<
             color: Some(Color::from_rgba(0.18, 0.76, 0.95, 0.34)),
             selected_color: Some(Color::from_rgba(0.18, 0.76, 0.95, 0.52)),
             width: 1.0,
-            selected_width: 1.5,
+            selected_width: 2.0,
+            selected_band: params.selected_band,
+            band_splits: params.splits.clone(),
             on_select: None,
             on_select_at: Some(Arc::new(move |freq| {
                 Message::SelectThresholdBand(
@@ -1313,7 +1319,7 @@ impl crate::common::gui_bridge::GuiApp<super::plugin::SharedState> for App {
     type Parent = ParentWindowHandle;
 
     fn title() -> String {
-        String::from("Maolan MB Compressor")
+        String::from("Maolan Compressor")
     }
 
     fn size() -> (u32, u32) {
