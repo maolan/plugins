@@ -3,7 +3,7 @@ use std::{ffi::CStr, sync::Arc};
 use maolan_baseview::iced::{
     Alignment, Element, Length, Task, Theme,
     alignment::{Horizontal, Vertical},
-    widget::{column, container, row, text, toggler},
+    widget::{column, container, row, text},
 };
 #[cfg(target_os = "macos")]
 use maolan_clap::ffi::CLAP_WINDOW_API_COCOA;
@@ -273,9 +273,11 @@ fn view(state: &State) -> Element<'_, Message> {
     let time_mode_value = state.shared.params.get(ParamId::TimeMode) as f32;
     let time_mode_switch = row![
         text("Time").size(14),
-        text("ms").size(13),
-        toggler(time_mode_value >= 0.5).on_toggle(|v| Message::SetBoolParam(ParamId::TimeMode, v)),
-        text("Note").size(13),
+        horizontal_multi_toggler(
+            ["ms", "Note"],
+            usize::from(time_mode_value >= 0.5),
+            |index| Message::SetBoolParam(ParamId::TimeMode, index == 1),
+        ),
     ]
     .spacing(6)
     .align_y(Alignment::Center);

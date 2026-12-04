@@ -10,7 +10,7 @@ use maolan_clap::ffi::CLAP_WINDOW_API_X11;
 use maolan_baseview::iced::{
     Alignment, Element, Length, Task, Theme,
     alignment::{Horizontal, Vertical},
-    widget::{column, container, row, text, toggler},
+    widget::{column, container, row, text},
 };
 #[cfg(any(
     target_os = "windows",
@@ -22,6 +22,7 @@ use raw_window_handle::RawWindowHandle;
 use raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
 
 use maolan_widgets::knob::Knob;
+use maolan_widgets::multi_toggler::horizontal_multi_toggler;
 
 use crate::{
     common::preset::{self, PresetProvider, PresetUi},
@@ -190,13 +191,13 @@ fn view(state: &State) -> Element<'_, Message> {
 
 fn delay_switch(state: &State) -> Element<'_, Message> {
     let enabled = state.shared.params.get(ParamId::FeedbackDelayOn) >= 0.5;
-    let value_text = if enabled { "On" } else { "Off" };
-
     container(
         column![
             text("Delay").size(11),
-            toggler(enabled).on_toggle(|v| Message::BoolParamChanged(ParamId::FeedbackDelayOn, v)),
-            text(value_text).size(10),
+            horizontal_multi_toggler(["Off", "On"], usize::from(enabled), |index| {
+                Message::BoolParamChanged(ParamId::FeedbackDelayOn, index == 1)
+            })
+            .label_extent(32.0),
         ]
         .spacing(7)
         .align_x(Alignment::Center),

@@ -199,6 +199,8 @@ pub struct SpectrumThresholdCurve<Message> {
     pub selected_color: Option<Color>,
     pub width: f32,
     pub selected_width: f32,
+    pub selected_band: Option<usize>,
+    pub band_splits: Vec<f32>,
     pub on_select: Option<Message>,
     pub on_select_at: Option<Arc<dyn Fn(f32) -> Message + Send + Sync>>,
     pub on_drag_db: Option<Arc<dyn Fn(f32) -> Message + Send + Sync>>,
@@ -223,6 +225,8 @@ impl<Message: Clone> Clone for SpectrumThresholdCurve<Message> {
             selected_color: self.selected_color,
             width: self.width,
             selected_width: self.selected_width,
+            selected_band: self.selected_band,
+            band_splits: self.band_splits.clone(),
             on_select: self.on_select.clone(),
             on_select_at: self.on_select_at.clone(),
             on_drag_db: self.on_drag_db.clone(),
@@ -245,6 +249,8 @@ pub struct SpectralAnalyzerWidget<Message, const BINS: usize> {
     pub bins_db: [[f32; BINS]; 2],
     pub stereo: bool,
     pub display_range_db: f32,
+    pub db_range: Option<(f32, f32)>,
+    pub show_db_labels: bool,
     pub markers: Vec<SpectrumMarker<Message>>,
     pub threshold_curves: Vec<SpectrumThresholdCurve<Message>>,
     pub gain_reduction_db: Vec<f32>,
@@ -261,6 +267,8 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
             bins_db,
             stereo,
             display_range_db: Self::DEFAULT_DISPLAY_RANGE_DB,
+            db_range: None,
+            show_db_labels: true,
             markers: Vec::new(),
             threshold_curves: Vec::new(),
             gain_reduction_db: Vec::new(),
@@ -278,6 +286,16 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
 
     pub fn with_display_range(mut self, range_db: f32) -> Self {
         self.display_range_db = range_db.clamp(1.5, 90.0);
+        self
+    }
+
+    pub fn with_db_range(mut self, min_db: f32, max_db: f32) -> Self {
+        self.db_range = Some((min_db.min(max_db - 1.0), max_db));
+        self
+    }
+
+    pub fn with_db_labels(mut self, show: bool) -> Self {
+        self.show_db_labels = show;
         self
     }
 
@@ -325,7 +343,9 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
     }
 
     fn min_db(&self) -> f32 {
-        if self.display_range_db > 0.0 {
+        if let Some((min, _)) = self.db_range {
+            min
+        } else if self.display_range_db > 0.0 {
             display_range_bounds(self.display_range_db).0
         } else {
             -60.0
@@ -333,7 +353,9 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
     }
 
     fn max_db(&self) -> f32 {
-        if self.display_range_db > 0.0 {
+        if let Some((_, max)) = self.db_range {
+            max
+        } else if self.display_range_db > 0.0 {
             display_range_bounds(self.display_range_db).1
         } else {
             0.0
@@ -353,12 +375,10 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
     }
 
     fn spectrum_to_y(&self, db: f32, bounds: Rectangle) -> f32 {
-        db_to_y(
-            db,
-            bounds,
-            Self::SPECTRUM_DISPLAY_MIN_DB,
-            Self::SPECTRUM_DISPLAY_MAX_DB,
-        )
+        let (min, max) = self
+            .db_range
+            .unwrap_or((Self::SPECTRUM_DISPLAY_MIN_DB, Self::SPECTRUM_DISPLAY_MAX_DB));
+        db_to_y(db, bounds, min, max)
     }
 
     fn smoothed_points(&self, bins_db: &[f32; BINS], bounds: Rectangle) -> Vec<Point> {
@@ -440,6 +460,44 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
         Path::new(|b| {
             Self::draw_smooth_points(&points, b);
         })
+    }
+
+    fn selected_band_curve_path(
+        &self,
+        curve: &SpectrumThresholdCurve<Message>,
+        bounds: Rectangle,
+        band: usize,
+    ) -> Path {
+        let lower = band
+            .checked_sub(1)
+            .and_then(|index| curve.band_splits.get(index));
+        let upper = curve.band_splits.get(band);
+        let mut points: Vec<(f32, f32)> = curve
+            .points
+            .iter()
+            .copied()
+            .filter(|(freq, _)| {
+                lower.is_none_or(|split| *freq >= *split)
+                    && upper.is_none_or(|split| *freq < *split)
+            })
+            .collect();
+        if let Some(freq) = lower
+            && let Some(db) = interpolate_curve_db(&curve.points, *freq)
+        {
+            points.insert(0, (*freq, db));
+        }
+        if let Some(freq) = upper
+            && let Some(db) = interpolate_curve_db(&curve.points, *freq)
+        {
+            points.push((*freq, db));
+        }
+        let points: Vec<Point> = points
+            .into_iter()
+            .map(|(freq, db)| {
+                Point::new(Self::freq_to_x(freq, bounds), self.curve_to_y(db, bounds))
+            })
+            .collect();
+        Path::new(|b| Self::draw_smooth_points(&points, b))
     }
 
     fn closest_curve(&self, pos: Point, bounds: Rectangle) -> Option<usize> {
@@ -812,19 +870,21 @@ impl<Message: Clone + 'static, const BINS: usize> Program<Message>
                     .with_color(c)
                     .with_width(1.0),
             );
-            frame.fill_text(Text {
-                content: if db == 0.0 {
-                    "0".to_string()
-                } else if db.fract().abs() < 0.01 {
-                    format!("{db:+.0}")
-                } else {
-                    format!("{db:+.1}")
-                },
-                position: Point::new(4.0, y + 2.0),
-                color: Color::from_rgba(0.72, 0.76, 0.82, 0.45),
-                size: 9.0.into(),
-                ..Text::default()
-            });
+            if self.show_db_labels {
+                frame.fill_text(Text {
+                    content: if db == 0.0 {
+                        "0".to_string()
+                    } else if db.fract().abs() < 0.01 {
+                        format!("{db:+.0}")
+                    } else {
+                        format!("{db:+.1}")
+                    },
+                    position: Point::new(4.0, y + 2.0),
+                    color: Color::from_rgba(0.72, 0.76, 0.82, 0.45),
+                    size: 9.0.into(),
+                    ..Text::default()
+                });
+            }
         }
 
         for hz in [
@@ -880,7 +940,6 @@ impl<Message: Clone + 'static, const BINS: usize> Program<Message>
         }
 
         for curve in &self.threshold_curves {
-            let path = self.threshold_curve_path(curve, local_bounds);
             let color = if curve.selected {
                 curve
                     .selected_color
@@ -890,17 +949,29 @@ impl<Message: Clone + 'static, const BINS: usize> Program<Message>
                     .color
                     .unwrap_or_else(|| Color::from_rgba(1.0, 0.48, 0.25, 0.72))
             };
-            let width = if curve.selected {
+            let width = if curve.selected && curve.selected_band.is_none() {
                 curve.selected_width
             } else {
                 curve.width
             };
             frame.stroke(
-                &path,
+                &self.threshold_curve_path(curve, local_bounds),
                 canvas_module::Stroke::default()
                     .with_color(color)
                     .with_width(width),
             );
+            if let Some(band) = curve.selected_band {
+                frame.stroke(
+                    &self.selected_band_curve_path(curve, local_bounds, band),
+                    canvas_module::Stroke::default()
+                        .with_color(
+                            curve
+                                .selected_color
+                                .unwrap_or_else(|| Color::from_rgba(1.0, 0.86, 0.22, 0.96)),
+                        )
+                        .with_width(curve.selected_width),
+                );
+            }
         }
 
         if !self.gain_reduction_db.is_empty() {
@@ -928,6 +999,27 @@ impl<Message: Clone + 'static, const BINS: usize> Program<Message>
 
         vec![frame.into_geometry()]
     }
+}
+
+fn interpolate_curve_db(points: &[(f32, f32)], freq: f32) -> Option<f32> {
+    let (_, first_db) = *points.first()?;
+    let (last_freq, last_db) = *points.last()?;
+    if freq <= points.first()?.0 {
+        return Some(first_db);
+    }
+    if freq >= last_freq {
+        return Some(last_db);
+    }
+    points.windows(2).find_map(|window| {
+        let [(low_freq, low_db), (high_freq, high_db)] = window else {
+            return None;
+        };
+        if freq < *low_freq || freq > *high_freq {
+            return None;
+        }
+        let t = (freq / low_freq).ln() / (high_freq / low_freq).ln();
+        Some(low_db + (high_db - low_db) * t)
+    })
 }
 
 pub fn format_freq(freq_hz: f32) -> String {
@@ -1077,6 +1169,15 @@ mod tests {
                 "expected {freq} Hz, got {actual} Hz"
             );
         }
+    }
+
+    #[test]
+    fn curve_interpolation_finds_exact_crossover_value() {
+        let points = [(100.0, -12.0), (1_000.0, -2.0)];
+        assert_eq!(interpolate_curve_db(&points, 100.0), Some(-12.0));
+        assert_eq!(interpolate_curve_db(&points, 1_000.0), Some(-2.0));
+        let midpoint = interpolate_curve_db(&points, 10.0_f32.sqrt() * 100.0).unwrap();
+        assert!((midpoint + 7.0).abs() < 1.0e-5);
     }
 
     #[test]

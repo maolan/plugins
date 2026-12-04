@@ -13,7 +13,7 @@ use maolan_clap::ffi::CLAP_WINDOW_API_X11;
 use maolan_baseview::iced::{
     Alignment, Element, Length, Task, Theme,
     alignment::{Horizontal, Vertical},
-    widget::{column, container, pick_list, row, text, toggler},
+    widget::{column, container, pick_list, row, text},
 };
 #[cfg(any(
     target_os = "windows",
@@ -206,7 +206,9 @@ fn switch<'a>(id: ParamId, label: &'a str, state: &'a State) -> Element<'a, Mess
     let value = state.shared.params.get(id) >= 0.5;
     row![
         text(label).size(13),
-        toggler(value).on_toggle(move |v| Message::SetBoolParam(id, v)),
+        horizontal_multi_toggler(["Off", "On"], usize::from(value), move |index| {
+            Message::SetBoolParam(id, index == 1)
+        }),
     ]
     .spacing(6)
     .align_y(Alignment::Center)
