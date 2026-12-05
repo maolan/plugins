@@ -160,22 +160,22 @@ impl crate::common::SharedStateExt<ParamId> for SharedState {
             self.core.request_audio_ports_rescan();
         }
     }
-    fn take_pending_param_notifications(&self) -> u64 {
+    fn take_pending_param_notifications(&self) -> crate::common::ParamBits {
         self.core.take_pending_param_notifications()
     }
-    fn requeue_pending_param_notifications(&self, bits: u64) {
+    fn requeue_pending_param_notifications(&self, bits: crate::common::ParamBits) {
         self.core.requeue_pending_param_notifications(bits);
     }
-    fn take_pending_gesture_begin(&self) -> u64 {
+    fn take_pending_gesture_begin(&self) -> crate::common::ParamBits {
         self.core.take_pending_gesture_begin()
     }
-    fn requeue_pending_gesture_begin(&self, bits: u64) {
+    fn requeue_pending_gesture_begin(&self, bits: crate::common::ParamBits) {
         self.core.requeue_pending_gesture_begin(bits);
     }
-    fn take_pending_gesture_end(&self) -> u64 {
+    fn take_pending_gesture_end(&self) -> crate::common::ParamBits {
         self.core.take_pending_gesture_end()
     }
-    fn requeue_pending_gesture_end(&self, bits: u64) {
+    fn requeue_pending_gesture_end(&self, bits: crate::common::ParamBits) {
         self.core.requeue_pending_gesture_end(bits);
     }
 }
@@ -320,102 +320,30 @@ impl AudioProcessor {
             .set_dry_gain(shared.params.get(ParamId::DryGain) as f32);
         self.compressor
             .set_wet_gain(shared.params.get(ParamId::WetGain) as f32);
-        self.compressor
-            .set_split_hz(0, shared.params.get(ParamId::Split1) as f32);
-        self.compressor
-            .set_split_hz(1, shared.params.get(ParamId::Split2) as f32);
-        self.compressor
-            .set_split_hz(2, shared.params.get(ParamId::Split3) as f32);
-        self.compressor
-            .set_split_hz(3, shared.params.get(ParamId::Split4) as f32);
-        self.compressor
-            .set_split_hz(4, shared.params.get(ParamId::Split5) as f32);
+        for split in 0..crate::compressor::dsp::MAX_BANDS - 1 {
+            self.compressor
+                .set_split_hz(split, shared.params.get(ParamId::split(split)) as f32);
+        }
         self.compressor
             .set_band_count(shared.params.get(ParamId::BandCount).round() as usize);
-        self.compressor
-            .set_band_threshold_db(0, shared.params.get(ParamId::B1Threshold) as f32);
-        self.compressor
-            .set_band_range_db(0, shared.params.get(ParamId::B1Range) as f32);
-        self.compressor
-            .set_band_ratio(0, shared.params.get(ParamId::B1Ratio) as f32);
-        self.compressor
-            .set_band_attack_ms(0, shared.params.get(ParamId::B1Attack) as f32);
-        self.compressor
-            .set_band_release_ms(0, shared.params.get(ParamId::B1Release) as f32);
-        self.compressor
-            .set_band_knee_db(0, shared.params.get(ParamId::B1Knee) as f32);
-        self.compressor
-            .set_band_makeup_db(0, shared.params.get(ParamId::B1Makeup) as f32);
-        self.compressor
-            .set_band_threshold_db(1, shared.params.get(ParamId::B2Threshold) as f32);
-        self.compressor
-            .set_band_range_db(1, shared.params.get(ParamId::B2Range) as f32);
-        self.compressor
-            .set_band_ratio(1, shared.params.get(ParamId::B2Ratio) as f32);
-        self.compressor
-            .set_band_attack_ms(1, shared.params.get(ParamId::B2Attack) as f32);
-        self.compressor
-            .set_band_release_ms(1, shared.params.get(ParamId::B2Release) as f32);
-        self.compressor
-            .set_band_knee_db(1, shared.params.get(ParamId::B2Knee) as f32);
-        self.compressor
-            .set_band_makeup_db(1, shared.params.get(ParamId::B2Makeup) as f32);
-        self.compressor
-            .set_band_threshold_db(2, shared.params.get(ParamId::B3Threshold) as f32);
-        self.compressor
-            .set_band_range_db(2, shared.params.get(ParamId::B3Range) as f32);
-        self.compressor
-            .set_band_ratio(2, shared.params.get(ParamId::B3Ratio) as f32);
-        self.compressor
-            .set_band_attack_ms(2, shared.params.get(ParamId::B3Attack) as f32);
-        self.compressor
-            .set_band_release_ms(2, shared.params.get(ParamId::B3Release) as f32);
-        self.compressor
-            .set_band_knee_db(2, shared.params.get(ParamId::B3Knee) as f32);
-        self.compressor
-            .set_band_makeup_db(2, shared.params.get(ParamId::B3Makeup) as f32);
-        self.compressor
-            .set_band_threshold_db(3, shared.params.get(ParamId::B4Threshold) as f32);
-        self.compressor
-            .set_band_range_db(3, shared.params.get(ParamId::B4Range) as f32);
-        self.compressor
-            .set_band_ratio(3, shared.params.get(ParamId::B4Ratio) as f32);
-        self.compressor
-            .set_band_attack_ms(3, shared.params.get(ParamId::B4Attack) as f32);
-        self.compressor
-            .set_band_release_ms(3, shared.params.get(ParamId::B4Release) as f32);
-        self.compressor
-            .set_band_knee_db(3, shared.params.get(ParamId::B4Knee) as f32);
-        self.compressor
-            .set_band_makeup_db(3, shared.params.get(ParamId::B4Makeup) as f32);
-        self.compressor
-            .set_band_threshold_db(4, shared.params.get(ParamId::B5Threshold) as f32);
-        self.compressor
-            .set_band_range_db(4, shared.params.get(ParamId::B5Range) as f32);
-        self.compressor
-            .set_band_ratio(4, shared.params.get(ParamId::B5Ratio) as f32);
-        self.compressor
-            .set_band_attack_ms(4, shared.params.get(ParamId::B5Attack) as f32);
-        self.compressor
-            .set_band_release_ms(4, shared.params.get(ParamId::B5Release) as f32);
-        self.compressor
-            .set_band_knee_db(4, shared.params.get(ParamId::B5Knee) as f32);
-        self.compressor
-            .set_band_makeup_db(4, shared.params.get(ParamId::B5Makeup) as f32);
-        self.compressor
-            .set_band_threshold_db(5, shared.params.get(ParamId::B6Threshold) as f32);
-        self.compressor
-            .set_band_range_db(5, shared.params.get(ParamId::B6Range) as f32);
-        self.compressor
-            .set_band_ratio(5, shared.params.get(ParamId::B6Ratio) as f32);
-        self.compressor
-            .set_band_attack_ms(5, shared.params.get(ParamId::B6Attack) as f32);
-        self.compressor
-            .set_band_release_ms(5, shared.params.get(ParamId::B6Release) as f32);
-        self.compressor
-            .set_band_knee_db(5, shared.params.get(ParamId::B6Knee) as f32);
-        self.compressor
-            .set_band_makeup_db(5, shared.params.get(ParamId::B6Makeup) as f32);
+        for band in 0..crate::compressor::dsp::MAX_BANDS {
+            self.compressor.set_band_threshold_db(
+                band,
+                shared.params.get(ParamId::band_threshold(band)) as f32,
+            );
+            self.compressor
+                .set_band_range_db(band, shared.params.get(ParamId::band_range(band)) as f32);
+            self.compressor
+                .set_band_ratio(band, shared.params.get(ParamId::band_ratio(band)) as f32);
+            self.compressor
+                .set_band_attack_ms(band, shared.params.get(ParamId::band_attack(band)) as f32);
+            self.compressor
+                .set_band_release_ms(band, shared.params.get(ParamId::band_release(band)) as f32);
+            self.compressor
+                .set_band_knee_db(band, shared.params.get(ParamId::band_knee(band)) as f32);
+            self.compressor
+                .set_band_makeup_db(band, shared.params.get(ParamId::band_makeup(band)) as f32);
+        }
         self.compressor
             .set_sc_mode(shared.params.get_enum(ParamId::ScMode));
         self.compressor
@@ -614,6 +542,26 @@ impl AudioProcessor {
 }
 
 fn param_text(id: ParamId, value: f64) -> String {
+    for split in 5..crate::compressor::dsp::MAX_BANDS - 1 {
+        if id == ParamId::split(split) {
+            return format!("{value:.0} Hz");
+        }
+    }
+    for band in 6..crate::compressor::dsp::MAX_BANDS {
+        if id == ParamId::band_attack(band) || id == ParamId::band_release(band) {
+            return format!("{value:.1} ms");
+        }
+        if id == ParamId::band_ratio(band) {
+            return format!("{value:.1}:1");
+        }
+        if id == ParamId::band_threshold(band)
+            || id == ParamId::band_range(band)
+            || id == ParamId::band_knee(band)
+            || id == ParamId::band_makeup(band)
+        {
+            return format!("{value:.1} dB");
+        }
+    }
     match id {
         ParamId::Channels => match value.round() as i32 {
             1 => "Mono".into(),
@@ -712,6 +660,36 @@ fn param_text(id: ParamId, value: f64) -> String {
 
 fn parse_param_text(id: ParamId, text: &str) -> Option<f64> {
     let text = text.trim();
+    for split in 5..crate::compressor::dsp::MAX_BANDS - 1 {
+        if id == ParamId::split(split) {
+            return text
+                .trim_end_matches("hz")
+                .trim_end_matches("Hz")
+                .trim()
+                .parse()
+                .ok();
+        }
+    }
+    for band in 6..crate::compressor::dsp::MAX_BANDS {
+        if id == ParamId::band_attack(band) || id == ParamId::band_release(band) {
+            return text.trim_end_matches("ms").trim().parse().ok();
+        }
+        if id == ParamId::band_ratio(band) {
+            return text.trim_end_matches(":1").trim().parse().ok();
+        }
+        if id == ParamId::band_threshold(band)
+            || id == ParamId::band_range(band)
+            || id == ParamId::band_knee(band)
+            || id == ParamId::band_makeup(band)
+        {
+            return text
+                .trim_end_matches("db")
+                .trim_end_matches("dB")
+                .trim()
+                .parse()
+                .ok();
+        }
+    }
     match id {
         ParamId::ScMode => match text.to_ascii_lowercase().as_str() {
             "peak" => Some(0.0),
@@ -907,295 +885,91 @@ fn apply_param_id(
         ParamId::InputGain => {
             compressor.set_input_gain_db(value as f32);
             dirty.input_output = true;
-            true
+            return true;
         }
         ParamId::OutputGain => {
             compressor.set_output_gain_db(value as f32);
             dirty.input_output = true;
-            true
+            return true;
         }
         ParamId::DryGain => {
             compressor.set_dry_gain(value as f32);
             dirty.input_output = true;
-            true
+            return true;
         }
         ParamId::WetGain => {
             compressor.set_wet_gain(value as f32);
             dirty.input_output = true;
-            true
-        }
-        ParamId::Split1 => {
-            compressor.set_split_hz(0, value as f32);
-            dirty.splits = true;
-            true
-        }
-        ParamId::Split2 => {
-            compressor.set_split_hz(1, value as f32);
-            dirty.splits = true;
-            true
-        }
-        ParamId::Split3 => {
-            compressor.set_split_hz(2, value as f32);
-            dirty.splits = true;
-            true
-        }
-        ParamId::Split4 => {
-            compressor.set_split_hz(3, value as f32);
-            dirty.splits = true;
-            true
-        }
-        ParamId::Split5 => {
-            compressor.set_split_hz(4, value as f32);
-            dirty.splits = true;
-            true
+            return true;
         }
         ParamId::BandCount => {
             compressor.set_band_count(value.round() as usize);
             dirty.splits = true;
-            true
-        }
-        ParamId::B1Threshold => {
-            compressor.set_band_threshold_db(0, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B1Ratio => {
-            compressor.set_band_ratio(0, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B1Range => {
-            compressor.set_band_range_db(0, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B1Attack => {
-            compressor.set_band_attack_ms(0, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B1Release => {
-            compressor.set_band_release_ms(0, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B1Knee => {
-            compressor.set_band_knee_db(0, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B1Makeup => {
-            compressor.set_band_makeup_db(0, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B2Threshold => {
-            compressor.set_band_threshold_db(1, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B2Ratio => {
-            compressor.set_band_ratio(1, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B2Range => {
-            compressor.set_band_range_db(1, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B2Attack => {
-            compressor.set_band_attack_ms(1, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B2Release => {
-            compressor.set_band_release_ms(1, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B2Knee => {
-            compressor.set_band_knee_db(1, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B2Makeup => {
-            compressor.set_band_makeup_db(1, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B3Threshold => {
-            compressor.set_band_threshold_db(2, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B3Ratio => {
-            compressor.set_band_ratio(2, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B3Range => {
-            compressor.set_band_range_db(2, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B3Attack => {
-            compressor.set_band_attack_ms(2, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B3Release => {
-            compressor.set_band_release_ms(2, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B3Knee => {
-            compressor.set_band_knee_db(2, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B3Makeup => {
-            compressor.set_band_makeup_db(2, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B4Threshold => {
-            compressor.set_band_threshold_db(3, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B4Ratio => {
-            compressor.set_band_ratio(3, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B4Range => {
-            compressor.set_band_range_db(3, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B4Attack => {
-            compressor.set_band_attack_ms(3, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B4Release => {
-            compressor.set_band_release_ms(3, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B4Knee => {
-            compressor.set_band_knee_db(3, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B4Makeup => {
-            compressor.set_band_makeup_db(3, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B5Threshold => {
-            compressor.set_band_threshold_db(4, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B5Ratio => {
-            compressor.set_band_ratio(4, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B5Range => {
-            compressor.set_band_range_db(4, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B5Attack => {
-            compressor.set_band_attack_ms(4, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B5Release => {
-            compressor.set_band_release_ms(4, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B5Knee => {
-            compressor.set_band_knee_db(4, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B5Makeup => {
-            compressor.set_band_makeup_db(4, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B6Threshold => {
-            compressor.set_band_threshold_db(5, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B6Ratio => {
-            compressor.set_band_ratio(5, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B6Range => {
-            compressor.set_band_range_db(5, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B6Attack => {
-            compressor.set_band_attack_ms(5, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B6Release => {
-            compressor.set_band_release_ms(5, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B6Knee => {
-            compressor.set_band_knee_db(5, value as f32);
-            dirty.bands = true;
-            true
-        }
-        ParamId::B6Makeup => {
-            compressor.set_band_makeup_db(5, value as f32);
-            dirty.bands = true;
-            true
+            return true;
         }
         ParamId::ScMode => {
-            compressor.set_sc_mode(value.round().clamp(0.0, 1.0) as u32);
+            compressor.set_sc_mode(value.round() as u32);
             dirty.global = true;
-            true
+            return true;
         }
         ParamId::Mode => {
-            compressor.set_mode(value.round().clamp(0.0, 1.0) as u32);
+            compressor.set_mode(value.round() as u32);
             dirty.global = true;
-            true
+            return true;
         }
         ParamId::Topology => {
-            compressor.set_topology_mode(value.round().clamp(0.0, 1.0) as u32);
+            compressor.set_topology_mode(value.round() as u32);
             dirty.global = true;
-            true
+            return true;
         }
         ParamId::Lookahead => {
             compressor.set_lookahead_ms(value as f32);
             dirty.global = true;
-            true
+            return true;
         }
         ParamId::ScBoost => {
-            compressor.set_sc_boost(value.round().clamp(0.0, 4.0) as u32);
+            compressor.set_sc_boost(value.round() as u32);
             dirty.global = true;
-            true
+            return true;
         }
         ParamId::Bypass => {
             compressor.set_bypass(value >= 0.5);
             dirty.global = true;
-            true
+            return true;
         }
-        ParamId::Channels | ParamId::ExternalSidechain => true,
+        ParamId::Channels | ParamId::ExternalSidechain => return true,
+        _ => {}
     }
+
+    for split in 0..crate::compressor::dsp::MAX_BANDS - 1 {
+        if id == ParamId::split(split) {
+            compressor.set_split_hz(split, value as f32);
+            dirty.splits = true;
+            return true;
+        }
+    }
+    for band in 0..crate::compressor::dsp::MAX_BANDS {
+        if id == ParamId::band_threshold(band) {
+            compressor.set_band_threshold_db(band, value as f32);
+        } else if id == ParamId::band_range(band) {
+            compressor.set_band_range_db(band, value as f32);
+        } else if id == ParamId::band_ratio(band) {
+            compressor.set_band_ratio(band, value as f32);
+        } else if id == ParamId::band_attack(band) {
+            compressor.set_band_attack_ms(band, value as f32);
+        } else if id == ParamId::band_release(band) {
+            compressor.set_band_release_ms(band, value as f32);
+        } else if id == ParamId::band_knee(band) {
+            compressor.set_band_knee_db(band, value as f32);
+        } else if id == ParamId::band_makeup(band) {
+            compressor.set_band_makeup_db(band, value as f32);
+        } else {
+            continue;
+        }
+        dirty.bands = true;
+        return true;
+    }
+    false
 }
 
 impl Processor<SharedState> for AudioProcessor {
@@ -1379,9 +1153,19 @@ mod tests {
         let shared = SharedState::default();
         shared.set_param_outbound_only(ParamId::B1Threshold, 12.0);
         shared.set_param_outbound_only(ParamId::B6Threshold, 30.0);
+        shared.set_param_outbound_only(ParamId::B32Threshold, 24.0);
 
         assert_eq!(shared.params.get(ParamId::B1Threshold), 12.0);
         assert_eq!(shared.params.get(ParamId::B6Threshold), 30.0);
+        assert_eq!(shared.params.get(ParamId::B32Threshold), 24.0);
+        let index = ParamId::B32Threshold.as_index();
+        let bit = 1_u64 << (index % 64);
+        assert_ne!(
+            shared.take_pending_param_notifications()[index / 64] & bit,
+            0
+        );
+        shared.mark_gesture_begin_pending(ParamId::B32Threshold);
+        assert_ne!(shared.take_pending_gesture_begin()[index / 64] & bit, 0);
     }
 
     #[test]

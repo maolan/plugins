@@ -25,6 +25,118 @@ crate::define_params! {
         Band4On = 18,
         Band4Range = 19,
         Band4Sensitivity = 20,
+        Split4 = 21,
+        Split5 = 22,
+        Split6 = 23,
+        Split7 = 24,
+        Split8 = 25,
+        Split9 = 26,
+        Split10 = 27,
+        Split11 = 28,
+        Split12 = 29,
+        Split13 = 30,
+        Split14 = 31,
+        Split15 = 32,
+        Split16 = 33,
+        Split17 = 34,
+        Split18 = 35,
+        Split19 = 36,
+        Split20 = 37,
+        Split21 = 38,
+        Split22 = 39,
+        Split23 = 40,
+        Split24 = 41,
+        Split25 = 42,
+        Split26 = 43,
+        Split27 = 44,
+        Split28 = 45,
+        Split29 = 46,
+        Split30 = 47,
+        Split31 = 48,
+        Band5On = 49,
+        Band5Range = 50,
+        Band5Sensitivity = 51,
+        Band6On = 52,
+        Band6Range = 53,
+        Band6Sensitivity = 54,
+        Band7On = 55,
+        Band7Range = 56,
+        Band7Sensitivity = 57,
+        Band8On = 58,
+        Band8Range = 59,
+        Band8Sensitivity = 60,
+        Band9On = 61,
+        Band9Range = 62,
+        Band9Sensitivity = 63,
+        Band10On = 64,
+        Band10Range = 65,
+        Band10Sensitivity = 66,
+        Band11On = 67,
+        Band11Range = 68,
+        Band11Sensitivity = 69,
+        Band12On = 70,
+        Band12Range = 71,
+        Band12Sensitivity = 72,
+        Band13On = 73,
+        Band13Range = 74,
+        Band13Sensitivity = 75,
+        Band14On = 76,
+        Band14Range = 77,
+        Band14Sensitivity = 78,
+        Band15On = 79,
+        Band15Range = 80,
+        Band15Sensitivity = 81,
+        Band16On = 82,
+        Band16Range = 83,
+        Band16Sensitivity = 84,
+        Band17On = 85,
+        Band17Range = 86,
+        Band17Sensitivity = 87,
+        Band18On = 88,
+        Band18Range = 89,
+        Band18Sensitivity = 90,
+        Band19On = 91,
+        Band19Range = 92,
+        Band19Sensitivity = 93,
+        Band20On = 94,
+        Band20Range = 95,
+        Band20Sensitivity = 96,
+        Band21On = 97,
+        Band21Range = 98,
+        Band21Sensitivity = 99,
+        Band22On = 100,
+        Band22Range = 101,
+        Band22Sensitivity = 102,
+        Band23On = 103,
+        Band23Range = 104,
+        Band23Sensitivity = 105,
+        Band24On = 106,
+        Band24Range = 107,
+        Band24Sensitivity = 108,
+        Band25On = 109,
+        Band25Range = 110,
+        Band25Sensitivity = 111,
+        Band26On = 112,
+        Band26Range = 113,
+        Band26Sensitivity = 114,
+        Band27On = 115,
+        Band27Range = 116,
+        Band27Sensitivity = 117,
+        Band28On = 118,
+        Band28Range = 119,
+        Band28Sensitivity = 120,
+        Band29On = 121,
+        Band29Range = 122,
+        Band29Sensitivity = 123,
+        Band30On = 124,
+        Band30Range = 125,
+        Band30Sensitivity = 126,
+        Band31On = 127,
+        Band31Range = 128,
+        Band31Sensitivity = 129,
+        Band32On = 130,
+        Band32Range = 131,
+        Band32Sensitivity = 132,
     }
     pub const PARAMS: [ParamDef] = [
         {
@@ -32,7 +144,7 @@ crate::define_params! {
             name: "Band Count",
             module: "Configuration",
             min: 1.0,
-            max: 4.0,
+            max: 32.0,
             default: 1.0,
             step: 1.0,
             flags: STEPPED,
@@ -237,24 +349,1167 @@ crate::define_params! {
             step: 0.1,
             flags: AUTOMATABLE,
         }
+        {
+            id: ParamId::Split4,
+            name: "Crossover 4",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 6264.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split5,
+            name: "Crossover 5",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 6539.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split6,
+            name: "Crossover 6",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 6826.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split7,
+            name: "Crossover 7",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 7126.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split8,
+            name: "Crossover 8",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 7439.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split9,
+            name: "Crossover 9",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 7766.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split10,
+            name: "Crossover 10",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 8107.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split11,
+            name: "Crossover 11",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 8463.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split12,
+            name: "Crossover 12",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 8835.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split13,
+            name: "Crossover 13",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 9223.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split14,
+            name: "Crossover 14",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 9629.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split15,
+            name: "Crossover 15",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 10052.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split16,
+            name: "Crossover 16",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 10493.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split17,
+            name: "Crossover 17",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 10954.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split18,
+            name: "Crossover 18",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 11436.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split19,
+            name: "Crossover 19",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 11938.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split20,
+            name: "Crossover 20",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 12463.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split21,
+            name: "Crossover 21",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 13010.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split22,
+            name: "Crossover 22",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 13582.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split23,
+            name: "Crossover 23",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 14179.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split24,
+            name: "Crossover 24",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 14802.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split25,
+            name: "Crossover 25",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 15452.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split26,
+            name: "Crossover 26",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 16131.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split27,
+            name: "Crossover 27",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 16840.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split28,
+            name: "Crossover 28",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 17580.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split29,
+            name: "Crossover 29",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 18352.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split30,
+            name: "Crossover 30",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 19158.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Split31,
+            name: "Crossover 31",
+            module: "Configuration",
+            min: 20.0,
+            max: 20000.0,
+            default: 20000.0,
+            step: 1.0,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band5On,
+            name: "Band 5 On",
+            module: "Band 5",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band5Range,
+            name: "Band 5 Range",
+            module: "Band 5",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band5Sensitivity,
+            name: "Band 5 Sensitivity",
+            module: "Band 5",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band6On,
+            name: "Band 6 On",
+            module: "Band 6",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band6Range,
+            name: "Band 6 Range",
+            module: "Band 6",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band6Sensitivity,
+            name: "Band 6 Sensitivity",
+            module: "Band 6",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band7On,
+            name: "Band 7 On",
+            module: "Band 7",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band7Range,
+            name: "Band 7 Range",
+            module: "Band 7",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band7Sensitivity,
+            name: "Band 7 Sensitivity",
+            module: "Band 7",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band8On,
+            name: "Band 8 On",
+            module: "Band 8",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band8Range,
+            name: "Band 8 Range",
+            module: "Band 8",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band8Sensitivity,
+            name: "Band 8 Sensitivity",
+            module: "Band 8",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band9On,
+            name: "Band 9 On",
+            module: "Band 9",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band9Range,
+            name: "Band 9 Range",
+            module: "Band 9",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band9Sensitivity,
+            name: "Band 9 Sensitivity",
+            module: "Band 9",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band10On,
+            name: "Band 10 On",
+            module: "Band 10",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band10Range,
+            name: "Band 10 Range",
+            module: "Band 10",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band10Sensitivity,
+            name: "Band 10 Sensitivity",
+            module: "Band 10",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band11On,
+            name: "Band 11 On",
+            module: "Band 11",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band11Range,
+            name: "Band 11 Range",
+            module: "Band 11",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band11Sensitivity,
+            name: "Band 11 Sensitivity",
+            module: "Band 11",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band12On,
+            name: "Band 12 On",
+            module: "Band 12",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band12Range,
+            name: "Band 12 Range",
+            module: "Band 12",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band12Sensitivity,
+            name: "Band 12 Sensitivity",
+            module: "Band 12",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band13On,
+            name: "Band 13 On",
+            module: "Band 13",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band13Range,
+            name: "Band 13 Range",
+            module: "Band 13",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band13Sensitivity,
+            name: "Band 13 Sensitivity",
+            module: "Band 13",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band14On,
+            name: "Band 14 On",
+            module: "Band 14",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band14Range,
+            name: "Band 14 Range",
+            module: "Band 14",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band14Sensitivity,
+            name: "Band 14 Sensitivity",
+            module: "Band 14",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band15On,
+            name: "Band 15 On",
+            module: "Band 15",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band15Range,
+            name: "Band 15 Range",
+            module: "Band 15",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band15Sensitivity,
+            name: "Band 15 Sensitivity",
+            module: "Band 15",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band16On,
+            name: "Band 16 On",
+            module: "Band 16",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band16Range,
+            name: "Band 16 Range",
+            module: "Band 16",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band16Sensitivity,
+            name: "Band 16 Sensitivity",
+            module: "Band 16",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band17On,
+            name: "Band 17 On",
+            module: "Band 17",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band17Range,
+            name: "Band 17 Range",
+            module: "Band 17",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band17Sensitivity,
+            name: "Band 17 Sensitivity",
+            module: "Band 17",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band18On,
+            name: "Band 18 On",
+            module: "Band 18",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band18Range,
+            name: "Band 18 Range",
+            module: "Band 18",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band18Sensitivity,
+            name: "Band 18 Sensitivity",
+            module: "Band 18",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band19On,
+            name: "Band 19 On",
+            module: "Band 19",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band19Range,
+            name: "Band 19 Range",
+            module: "Band 19",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band19Sensitivity,
+            name: "Band 19 Sensitivity",
+            module: "Band 19",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band20On,
+            name: "Band 20 On",
+            module: "Band 20",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band20Range,
+            name: "Band 20 Range",
+            module: "Band 20",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band20Sensitivity,
+            name: "Band 20 Sensitivity",
+            module: "Band 20",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band21On,
+            name: "Band 21 On",
+            module: "Band 21",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band21Range,
+            name: "Band 21 Range",
+            module: "Band 21",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band21Sensitivity,
+            name: "Band 21 Sensitivity",
+            module: "Band 21",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band22On,
+            name: "Band 22 On",
+            module: "Band 22",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band22Range,
+            name: "Band 22 Range",
+            module: "Band 22",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band22Sensitivity,
+            name: "Band 22 Sensitivity",
+            module: "Band 22",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band23On,
+            name: "Band 23 On",
+            module: "Band 23",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band23Range,
+            name: "Band 23 Range",
+            module: "Band 23",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band23Sensitivity,
+            name: "Band 23 Sensitivity",
+            module: "Band 23",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band24On,
+            name: "Band 24 On",
+            module: "Band 24",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band24Range,
+            name: "Band 24 Range",
+            module: "Band 24",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band24Sensitivity,
+            name: "Band 24 Sensitivity",
+            module: "Band 24",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band25On,
+            name: "Band 25 On",
+            module: "Band 25",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band25Range,
+            name: "Band 25 Range",
+            module: "Band 25",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band25Sensitivity,
+            name: "Band 25 Sensitivity",
+            module: "Band 25",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band26On,
+            name: "Band 26 On",
+            module: "Band 26",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band26Range,
+            name: "Band 26 Range",
+            module: "Band 26",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band26Sensitivity,
+            name: "Band 26 Sensitivity",
+            module: "Band 26",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band27On,
+            name: "Band 27 On",
+            module: "Band 27",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band27Range,
+            name: "Band 27 Range",
+            module: "Band 27",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band27Sensitivity,
+            name: "Band 27 Sensitivity",
+            module: "Band 27",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band28On,
+            name: "Band 28 On",
+            module: "Band 28",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band28Range,
+            name: "Band 28 Range",
+            module: "Band 28",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band28Sensitivity,
+            name: "Band 28 Sensitivity",
+            module: "Band 28",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band29On,
+            name: "Band 29 On",
+            module: "Band 29",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band29Range,
+            name: "Band 29 Range",
+            module: "Band 29",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band29Sensitivity,
+            name: "Band 29 Sensitivity",
+            module: "Band 29",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band30On,
+            name: "Band 30 On",
+            module: "Band 30",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band30Range,
+            name: "Band 30 Range",
+            module: "Band 30",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band30Sensitivity,
+            name: "Band 30 Sensitivity",
+            module: "Band 30",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band31On,
+            name: "Band 31 On",
+            module: "Band 31",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band31Range,
+            name: "Band 31 Range",
+            module: "Band 31",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band31Sensitivity,
+            name: "Band 31 Sensitivity",
+            module: "Band 31",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band32On,
+            name: "Band 32 On",
+            module: "Band 32",
+            min: 0.0,
+            max: 1.0,
+            default: 1.0,
+            step: 1.0,
+            flags: STEPPED,
+        }
+        {
+            id: ParamId::Band32Range,
+            name: "Band 32 Range",
+            module: "Band 32",
+            min: -90.0,
+            max: 20.0,
+            default: -6.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::Band32Sensitivity,
+            name: "Band 32 Sensitivity",
+            module: "Band 32",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
     ];
 }
 
 impl ParamId {
     pub fn band_on(band: usize) -> Self {
-        Self::from_raw(9 + band as u32 * 3).unwrap()
+        match band {
+            0 => Self::Band1On,
+            1 => Self::Band2On,
+            2 => Self::Band3On,
+            3 => Self::Band4On,
+            _ => Self::from_raw(49 + (band - 4) as u32 * 3).unwrap(),
+        }
     }
 
     pub fn band_range(band: usize) -> Self {
-        Self::from_raw(10 + band as u32 * 3).unwrap()
+        match band {
+            0 => Self::Band1Range,
+            1 => Self::Band2Range,
+            2 => Self::Band3Range,
+            3 => Self::Band4Range,
+            _ => Self::from_raw(50 + (band - 4) as u32 * 3).unwrap(),
+        }
     }
 
     pub fn band_sensitivity(band: usize) -> Self {
-        Self::from_raw(11 + band as u32 * 3).unwrap()
+        match band {
+            0 => Self::Band1Sensitivity,
+            1 => Self::Band2Sensitivity,
+            2 => Self::Band3Sensitivity,
+            3 => Self::Band4Sensitivity,
+            _ => Self::from_raw(51 + (band - 4) as u32 * 3).unwrap(),
+        }
     }
 
     pub fn split(index: usize) -> Self {
-        Self::from_raw(1 + index as u32).unwrap()
+        match index {
+            0 => Self::Split1,
+            1 => Self::Split2,
+            2 => Self::Split3,
+            _ => Self::from_raw(21 + (index - 3) as u32).unwrap(),
+        }
     }
 }
 

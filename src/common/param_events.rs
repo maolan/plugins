@@ -10,6 +10,9 @@ use maolan_clap::{
 };
 use std::mem::size_of;
 
+pub const PARAM_WORDS: usize = 16;
+pub type ParamBits = [u64; PARAM_WORDS];
+
 pub trait ClapParamId: Copy + Clone + PartialEq + Eq + Send + Sync + 'static {
     const COUNT: usize;
     fn as_index(self) -> usize;
@@ -21,12 +24,12 @@ pub trait SharedStateExt<P: ClapParamId> {
     fn set_gesture_active(&self, id: P, active: bool);
     fn is_gesture_active(&self, id: P) -> bool;
     fn set_param_from_host(&self, id: P, value: f64);
-    fn take_pending_param_notifications(&self) -> u64;
-    fn requeue_pending_param_notifications(&self, bits: u64);
-    fn take_pending_gesture_begin(&self) -> u64;
-    fn requeue_pending_gesture_begin(&self, bits: u64);
-    fn take_pending_gesture_end(&self) -> u64;
-    fn requeue_pending_gesture_end(&self, bits: u64);
+    fn take_pending_param_notifications(&self) -> ParamBits;
+    fn requeue_pending_param_notifications(&self, bits: ParamBits);
+    fn take_pending_gesture_begin(&self) -> ParamBits;
+    fn requeue_pending_gesture_begin(&self, bits: ParamBits);
+    fn take_pending_gesture_end(&self) -> ParamBits;
+    fn requeue_pending_gesture_end(&self, bits: ParamBits);
 }
 
 impl<P: ClapParamId, S: SharedStateExt<P>> SharedStateExt<P> for std::sync::Arc<S> {
@@ -42,22 +45,22 @@ impl<P: ClapParamId, S: SharedStateExt<P>> SharedStateExt<P> for std::sync::Arc<
     fn set_param_from_host(&self, id: P, value: f64) {
         (**self).set_param_from_host(id, value);
     }
-    fn take_pending_param_notifications(&self) -> u64 {
+    fn take_pending_param_notifications(&self) -> ParamBits {
         (**self).take_pending_param_notifications()
     }
-    fn requeue_pending_param_notifications(&self, bits: u64) {
+    fn requeue_pending_param_notifications(&self, bits: ParamBits) {
         (**self).requeue_pending_param_notifications(bits);
     }
-    fn take_pending_gesture_begin(&self) -> u64 {
+    fn take_pending_gesture_begin(&self) -> ParamBits {
         (**self).take_pending_gesture_begin()
     }
-    fn requeue_pending_gesture_begin(&self, bits: u64) {
+    fn requeue_pending_gesture_begin(&self, bits: ParamBits) {
         (**self).requeue_pending_gesture_begin(bits);
     }
-    fn take_pending_gesture_end(&self) -> u64 {
+    fn take_pending_gesture_end(&self) -> ParamBits {
         (**self).take_pending_gesture_end()
     }
-    fn requeue_pending_gesture_end(&self, bits: u64) {
+    fn requeue_pending_gesture_end(&self, bits: ParamBits) {
         (**self).requeue_pending_gesture_end(bits);
     }
 }
@@ -123,34 +126,39 @@ pub fn emit_pending_param_events_to_host<P: ClapParamId, S: SharedStateExt<P>>(
     let pending_values = shared.take_pending_param_notifications();
     let pending_end = shared.take_pending_gesture_end();
 
-    if pending_begin == 0 && pending_values == 0 && pending_end == 0 {
+    if pending_begin.iter().all(|bits| *bits == 0)
+        && pending_values.iter().all(|bits| *bits == 0)
+        && pending_end.iter().all(|bits| *bits == 0)
+    {
         return;
     }
 
-    let mut failed_begin = 0_u64;
-    let mut failed_values = 0_u64;
-    let mut failed_end = 0_u64;
+    let mut failed_begin = [0_u64; PARAM_WORDS];
+    let mut failed_values = [0_u64; PARAM_WORDS];
+    let mut failed_end = [0_u64; PARAM_WORDS];
     for id in (0..P::COUNT).filter_map(|i| P::from_raw(i as u32)) {
-        let bit = 1_u64 << (id.as_index() as u32);
-        if pending_begin & bit != 0 {
-            let begin = ParamGesture::begin(ClapId::from(id.as_index() as u16));
+        let index = id.as_index();
+        let word = index / 64;
+        let bit = 1_u64 << (index % 64);
+        if pending_begin[word] & bit != 0 {
+            let begin = ParamGesture::begin(ClapId::from(index as u16));
             if out_events.try_push(begin).is_err() {
-                failed_begin |= bit;
+                failed_begin[word] |= bit;
             }
         }
-        if pending_values & bit != 0 {
+        if pending_values[word] & bit != 0 {
             let event_builder = ParamValue::build()
-                .param_id(ClapId::from(id.as_index() as u16))
+                .param_id(ClapId::from(index as u16))
                 .value(shared.params_get(id));
             let event = event_builder.event();
             if out_events.try_push(event).is_err() {
-                failed_values |= bit;
+                failed_values[word] |= bit;
             }
         }
-        if pending_end & bit != 0 {
-            let end = ParamGesture::end(ClapId::from(id.as_index() as u16));
+        if pending_end[word] & bit != 0 {
+            let end = ParamGesture::end(ClapId::from(index as u16));
             if out_events.try_push(end).is_err() {
-                failed_end |= bit;
+                failed_end[word] |= bit;
             }
         }
     }

@@ -1,4 +1,4 @@
-pub const MAX_BANDS: usize = 6;
+pub const MAX_BANDS: usize = 32;
 const MAX_SPLITS: usize = MAX_BANDS - 1;
 
 #[derive(Debug, Clone, Copy)]
@@ -455,7 +455,13 @@ impl Default for Compressor {
             wet_gain: 1.0,
             bypass: false,
             band_count: 1,
-            split_hz: [120.0, 1000.0, 6000.0, 10_000.0, 14_000.0],
+            split_hz: std::array::from_fn(|split| {
+                const DEFAULTS: [f32; 5] = [120.0, 1000.0, 6000.0, 10_000.0, 14_000.0];
+                DEFAULTS.get(split).copied().unwrap_or_else(|| {
+                    let fraction = (split - 4) as f32 / 26.0;
+                    14_000.0 * (20_000.0_f32 / 14_000.0).powf(fraction)
+                })
+            }),
             bands: [BandCompressor::default(); MAX_BANDS],
             detector_split: StereoSplitBank::default(),
             audio_split: StereoSplitBank::default(),

@@ -40,6 +40,7 @@ use raw_window_handle::RawWindowHandle;
 use raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
 
 use crate::compressor::{
+    dsp::MAX_BANDS,
     params::{PARAMS, ParamId},
     plugin::SharedState,
 };
@@ -48,7 +49,6 @@ use maolan_widgets::multi_toggler::horizontal_multi_toggler;
 
 pub const EDITOR_WIDTH: u32 = 1024;
 pub const EDITOR_HEIGHT: u32 = 720;
-const MAX_COMPRESSOR_BANDS: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChannelMode {
@@ -404,7 +404,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::CreateBand(freq) => {
             let band_count = active_band_count(&state.shared);
-            if band_count < MAX_COMPRESSOR_BANDS {
+            if band_count < MAX_BANDS {
                 let mut splits = active_splits(&state.shared);
                 splits.push(freq.clamp(20.0, 20_000.0));
                 splits.sort_by(|a, b| a.total_cmp(b));
@@ -430,7 +430,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                         .position(|split| (*split - freq).abs() < 1.0)
                         .map(|index| index + 1)
                         .unwrap_or(band_count)
-                        .min(MAX_COMPRESSOR_BANDS - 1),
+                        .min(MAX_BANDS - 1),
                 );
             }
         }
@@ -737,54 +737,27 @@ fn active_band_count(shared: &SharedState) -> usize {
         .params
         .get(ParamId::BandCount)
         .round()
-        .clamp(1.0, MAX_COMPRESSOR_BANDS as f64) as usize
+        .clamp(1.0, MAX_BANDS as f64) as usize
 }
 
-fn split_param_ids() -> [ParamId; MAX_COMPRESSOR_BANDS - 1] {
-    [
-        ParamId::Split1,
-        ParamId::Split2,
-        ParamId::Split3,
-        ParamId::Split4,
-        ParamId::Split5,
-    ]
+fn split_param_ids() -> [ParamId; MAX_BANDS - 1] {
+    std::array::from_fn(ParamId::split)
 }
 
-fn threshold_param_ids() -> [ParamId; MAX_COMPRESSOR_BANDS] {
-    [
-        ParamId::B1Threshold,
-        ParamId::B2Threshold,
-        ParamId::B3Threshold,
-        ParamId::B4Threshold,
-        ParamId::B5Threshold,
-        ParamId::B6Threshold,
-    ]
+fn threshold_param_ids() -> [ParamId; MAX_BANDS] {
+    std::array::from_fn(ParamId::band_threshold)
 }
 
-fn range_param_ids() -> [ParamId; MAX_COMPRESSOR_BANDS] {
-    [
-        ParamId::B1Range,
-        ParamId::B2Range,
-        ParamId::B3Range,
-        ParamId::B4Range,
-        ParamId::B5Range,
-        ParamId::B6Range,
-    ]
+fn range_param_ids() -> [ParamId; MAX_BANDS] {
+    std::array::from_fn(ParamId::band_range)
 }
 
-fn makeup_param_ids() -> [ParamId; MAX_COMPRESSOR_BANDS] {
-    [
-        ParamId::B1Makeup,
-        ParamId::B2Makeup,
-        ParamId::B3Makeup,
-        ParamId::B4Makeup,
-        ParamId::B5Makeup,
-        ParamId::B6Makeup,
-    ]
+fn makeup_param_ids() -> [ParamId; MAX_BANDS] {
+    std::array::from_fn(ParamId::band_makeup)
 }
 
 fn split_param_for_index(index: usize) -> ParamId {
-    split_param_ids()[index.min(MAX_COMPRESSOR_BANDS - 2)]
+    split_param_ids()[index.min(MAX_BANDS - 2)]
 }
 
 fn active_splits(shared: &SharedState) -> Vec<f32> {
@@ -797,75 +770,28 @@ fn active_splits(shared: &SharedState) -> Vec<f32> {
     splits
 }
 
-fn band_ids() -> [BandIds; MAX_COMPRESSOR_BANDS] {
-    [
-        BandIds {
-            th: ParamId::B1Threshold,
-            range: ParamId::B1Range,
-            ratio: ParamId::B1Ratio,
-            att: ParamId::B1Attack,
-            rel: ParamId::B1Release,
-            knee: ParamId::B1Knee,
-            makeup: ParamId::B1Makeup,
-        },
-        BandIds {
-            th: ParamId::B2Threshold,
-            range: ParamId::B2Range,
-            ratio: ParamId::B2Ratio,
-            att: ParamId::B2Attack,
-            rel: ParamId::B2Release,
-            knee: ParamId::B2Knee,
-            makeup: ParamId::B2Makeup,
-        },
-        BandIds {
-            th: ParamId::B3Threshold,
-            range: ParamId::B3Range,
-            ratio: ParamId::B3Ratio,
-            att: ParamId::B3Attack,
-            rel: ParamId::B3Release,
-            knee: ParamId::B3Knee,
-            makeup: ParamId::B3Makeup,
-        },
-        BandIds {
-            th: ParamId::B4Threshold,
-            range: ParamId::B4Range,
-            ratio: ParamId::B4Ratio,
-            att: ParamId::B4Attack,
-            rel: ParamId::B4Release,
-            knee: ParamId::B4Knee,
-            makeup: ParamId::B4Makeup,
-        },
-        BandIds {
-            th: ParamId::B5Threshold,
-            range: ParamId::B5Range,
-            ratio: ParamId::B5Ratio,
-            att: ParamId::B5Attack,
-            rel: ParamId::B5Release,
-            knee: ParamId::B5Knee,
-            makeup: ParamId::B5Makeup,
-        },
-        BandIds {
-            th: ParamId::B6Threshold,
-            range: ParamId::B6Range,
-            ratio: ParamId::B6Ratio,
-            att: ParamId::B6Attack,
-            rel: ParamId::B6Release,
-            knee: ParamId::B6Knee,
-            makeup: ParamId::B6Makeup,
-        },
-    ]
+fn band_ids() -> [BandIds; MAX_BANDS] {
+    std::array::from_fn(|band| BandIds {
+        th: ParamId::band_threshold(band),
+        range: ParamId::band_range(band),
+        ratio: ParamId::band_ratio(band),
+        att: ParamId::band_attack(band),
+        rel: ParamId::band_release(band),
+        knee: ParamId::band_knee(band),
+        makeup: ParamId::band_makeup(band),
+    })
 }
 
 fn threshold_param_for_band(band: usize) -> ParamId {
-    threshold_param_ids()[band.min(MAX_COMPRESSOR_BANDS - 1)]
+    threshold_param_ids()[band.min(MAX_BANDS - 1)]
 }
 
 fn range_param_for_band(band: usize) -> ParamId {
-    range_param_ids()[band.min(MAX_COMPRESSOR_BANDS - 1)]
+    range_param_ids()[band.min(MAX_BANDS - 1)]
 }
 
 fn makeup_param_for_band(band: usize) -> ParamId {
-    makeup_param_ids()[band.min(MAX_COMPRESSOR_BANDS - 1)]
+    makeup_param_ids()[band.min(MAX_BANDS - 1)]
 }
 
 struct ThresholdCurveParams {
@@ -874,10 +800,10 @@ struct ThresholdCurveParams {
     input_gain_db: f32,
     sc_boost: u32,
     sample_rate: f32,
-    thresholds: [f32; MAX_COMPRESSOR_BANDS],
-    ranges: [f32; MAX_COMPRESSOR_BANDS],
-    gains: [f32; MAX_COMPRESSOR_BANDS],
-    gain_reduction_db: [f32; MAX_COMPRESSOR_BANDS],
+    thresholds: [f32; MAX_BANDS],
+    ranges: [f32; MAX_BANDS],
+    gains: [f32; MAX_BANDS],
+    gain_reduction_db: [f32; MAX_BANDS],
     selected_band: Option<usize>,
 }
 
@@ -886,14 +812,14 @@ fn threshold_curves(params: ThresholdCurveParams) -> Vec<SpectrumThresholdCurve<
     const F_MAX: f32 = 20_000.0;
     const POINTS: usize = 192;
 
-    let band_count = params.band_count.clamp(1, MAX_COMPRESSOR_BANDS);
+    let band_count = params.band_count.clamp(1, MAX_BANDS);
     let splits = sorted_splits(&params.splits, band_count);
-    let threshold_values: [f32; MAX_COMPRESSOR_BANDS] = std::array::from_fn(|band| {
+    let threshold_values: [f32; MAX_BANDS] = std::array::from_fn(|band| {
         params.thresholds[band] - params.input_gain_db - sidechain_boost_db(params.sc_boost, band)
     });
-    let range_values: [f32; MAX_COMPRESSOR_BANDS] =
+    let range_values: [f32; MAX_BANDS] =
         std::array::from_fn(|band| params.gains[band] + params.ranges[band]);
-    let live_gain_values: [f32; MAX_COMPRESSOR_BANDS] = std::array::from_fn(|band| {
+    let live_gain_values: [f32; MAX_BANDS] = std::array::from_fn(|band| {
         params.gains[band]
             + live_range_offset_db(params.ranges[band], params.gain_reduction_db[band])
     });
@@ -1105,7 +1031,7 @@ fn blended_threshold_db(
     splits: &[f32],
     band_count: usize,
     sample_rate: f32,
-    thresholds: &[f32; MAX_COMPRESSOR_BANDS],
+    thresholds: &[f32; MAX_BANDS],
 ) -> f32 {
     let mut weighted_sum = 0.0;
     let mut total_weight = 0.0;
@@ -1416,7 +1342,7 @@ pub fn parent_from_window(
 mod tests {
     use super::*;
 
-    fn curve_for_thresholds(thresholds: [f32; MAX_COMPRESSOR_BANDS]) -> Vec<(f32, f32)> {
+    fn curve_for_thresholds(thresholds: [f32; MAX_BANDS]) -> Vec<(f32, f32)> {
         let curves = threshold_curves(ThresholdCurveParams {
             splits: vec![200.0, 2000.0, 8000.0],
             band_count: 4,
@@ -1424,9 +1350,9 @@ mod tests {
             sc_boost: 0,
             sample_rate: 48_000.0,
             thresholds,
-            ranges: [-6.0; MAX_COMPRESSOR_BANDS],
-            gains: [0.0; MAX_COMPRESSOR_BANDS],
-            gain_reduction_db: [0.0; MAX_COMPRESSOR_BANDS],
+            ranges: [-6.0; MAX_BANDS],
+            gains: [0.0; MAX_BANDS],
+            gain_reduction_db: [0.0; MAX_BANDS],
             selected_band: Some(0),
         });
         assert_eq!(curves.len(), 3);
@@ -1434,8 +1360,8 @@ mod tests {
     }
 
     fn range_curve_for_values(
-        thresholds: [f32; MAX_COMPRESSOR_BANDS],
-        ranges: [f32; MAX_COMPRESSOR_BANDS],
+        thresholds: [f32; MAX_BANDS],
+        ranges: [f32; MAX_BANDS],
     ) -> Vec<(f32, f32)> {
         let curves = threshold_curves(ThresholdCurveParams {
             splits: vec![200.0, 2000.0, 8000.0],
@@ -1445,25 +1371,25 @@ mod tests {
             sample_rate: 48_000.0,
             thresholds,
             ranges,
-            gains: [0.0; MAX_COMPRESSOR_BANDS],
-            gain_reduction_db: [0.0; MAX_COMPRESSOR_BANDS],
+            gains: [0.0; MAX_BANDS],
+            gain_reduction_db: [0.0; MAX_BANDS],
             selected_band: Some(0),
         });
         assert_eq!(curves.len(), 3);
         curves[1].points.clone()
     }
 
-    fn gain_curve_for_values(gains: [f32; MAX_COMPRESSOR_BANDS]) -> Vec<(f32, f32)> {
+    fn gain_curve_for_values(gains: [f32; MAX_BANDS]) -> Vec<(f32, f32)> {
         let curves = threshold_curves(ThresholdCurveParams {
             splits: vec![200.0, 2000.0, 8000.0],
             band_count: 4,
             input_gain_db: 0.0,
             sc_boost: 0,
             sample_rate: 48_000.0,
-            thresholds: [-10.0; MAX_COMPRESSOR_BANDS],
-            ranges: [-6.0; MAX_COMPRESSOR_BANDS],
+            thresholds: [-10.0; MAX_BANDS],
+            ranges: [-6.0; MAX_BANDS],
             gains,
-            gain_reduction_db: [0.0; MAX_COMPRESSOR_BANDS],
+            gain_reduction_db: [0.0; MAX_BANDS],
             selected_band: Some(0),
         });
         assert_eq!(curves.len(), 3);
@@ -1472,7 +1398,7 @@ mod tests {
 
     #[test]
     fn equal_thresholds_draw_flat_contour() {
-        let points = curve_for_thresholds([-10.5; MAX_COMPRESSOR_BANDS]);
+        let points = curve_for_thresholds([-10.5; MAX_BANDS]);
         for &(_, db) in &points {
             assert!(
                 (db + 10.5).abs() < 1.0e-4,
@@ -1563,10 +1489,10 @@ mod tests {
             input_gain_db: 0.0,
             sc_boost: 0,
             sample_rate: 48_000.0,
-            thresholds: [-10.0; MAX_COMPRESSOR_BANDS],
-            ranges: [-6.0; MAX_COMPRESSOR_BANDS],
-            gains: [0.0; MAX_COMPRESSOR_BANDS],
-            gain_reduction_db: [0.0; MAX_COMPRESSOR_BANDS],
+            thresholds: [-10.0; MAX_BANDS],
+            ranges: [-6.0; MAX_BANDS],
+            gains: [0.0; MAX_BANDS],
+            gain_reduction_db: [0.0; MAX_BANDS],
             selected_band: Some(0),
         });
 
@@ -1592,10 +1518,10 @@ mod tests {
             input_gain_db: 0.0,
             sc_boost: 0,
             sample_rate: 48_000.0,
-            thresholds: [-10.0; MAX_COMPRESSOR_BANDS],
-            ranges: [-6.0; MAX_COMPRESSOR_BANDS],
-            gains: [0.0; MAX_COMPRESSOR_BANDS],
-            gain_reduction_db: [3.0; MAX_COMPRESSOR_BANDS],
+            thresholds: [-10.0; MAX_BANDS],
+            ranges: [-6.0; MAX_BANDS],
+            gains: [0.0; MAX_BANDS],
+            gain_reduction_db: [3.0; MAX_BANDS],
             selected_band: Some(0),
         });
 
@@ -1615,10 +1541,10 @@ mod tests {
             input_gain_db: 0.0,
             sc_boost: 0,
             sample_rate: 48_000.0,
-            thresholds: [-10.0; MAX_COMPRESSOR_BANDS],
-            ranges: [6.0; MAX_COMPRESSOR_BANDS],
-            gains: [0.0; MAX_COMPRESSOR_BANDS],
-            gain_reduction_db: [-4.0; MAX_COMPRESSOR_BANDS],
+            thresholds: [-10.0; MAX_BANDS],
+            ranges: [6.0; MAX_BANDS],
+            gains: [0.0; MAX_BANDS],
+            gain_reduction_db: [-4.0; MAX_BANDS],
             selected_band: Some(0),
         });
 
@@ -1638,10 +1564,10 @@ mod tests {
             input_gain_db: 0.0,
             sc_boost: 0,
             sample_rate: 48_000.0,
-            thresholds: [-10.0; MAX_COMPRESSOR_BANDS],
-            ranges: [-6.0; MAX_COMPRESSOR_BANDS],
-            gains: [0.0; MAX_COMPRESSOR_BANDS],
-            gain_reduction_db: [24.0; MAX_COMPRESSOR_BANDS],
+            thresholds: [-10.0; MAX_BANDS],
+            ranges: [-6.0; MAX_BANDS],
+            gains: [0.0; MAX_BANDS],
+            gain_reduction_db: [24.0; MAX_BANDS],
             selected_band: Some(0),
         });
 
@@ -1655,8 +1581,7 @@ mod tests {
 
     #[test]
     fn range_contour_draws_gain_plus_range() {
-        let points =
-            range_curve_for_values([-10.0; MAX_COMPRESSOR_BANDS], [-6.0; MAX_COMPRESSOR_BANDS]);
+        let points = range_curve_for_values([-10.0; MAX_BANDS], [-6.0; MAX_BANDS]);
         for &(_, db) in &points {
             assert!(
                 (db + 6.0).abs() < 1.0e-4,
@@ -1664,8 +1589,7 @@ mod tests {
             );
         }
 
-        let points =
-            range_curve_for_values([-10.0; MAX_COMPRESSOR_BANDS], [4.0; MAX_COMPRESSOR_BANDS]);
+        let points = range_curve_for_values([-10.0; MAX_BANDS], [4.0; MAX_BANDS]);
         for &(_, db) in &points {
             assert!(
                 (db - 4.0).abs() < 1.0e-4,
@@ -1676,7 +1600,7 @@ mod tests {
 
     #[test]
     fn gain_contour_draws_makeup_gain() {
-        let points = gain_curve_for_values([3.0; MAX_COMPRESSOR_BANDS]);
+        let points = gain_curve_for_values([3.0; MAX_BANDS]);
         for &(_, db) in &points {
             assert!(
                 (db - 3.0).abs() < 1.0e-4,
@@ -1684,7 +1608,7 @@ mod tests {
             );
         }
 
-        let points = gain_curve_for_values([-5.5; MAX_COMPRESSOR_BANDS]);
+        let points = gain_curve_for_values([-5.5; MAX_BANDS]);
         for &(_, db) in &points {
             assert!(
                 (db + 5.5).abs() < 1.0e-4,
@@ -1695,7 +1619,15 @@ mod tests {
 
     #[test]
     fn different_thresholds_ease_across_split() {
-        let points = curve_for_thresholds([-20.0, -8.0, -8.0, -8.0, 0.0, 0.0]);
+        let points = curve_for_thresholds(std::array::from_fn(|band| {
+            if band == 0 {
+                -20.0
+            } else if band < 4 {
+                -8.0
+            } else {
+                0.0
+            }
+        }));
         let low = points
             .iter()
             .find(|(freq, _)| *freq > 90.0)

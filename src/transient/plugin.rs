@@ -142,27 +142,27 @@ impl SharedStateExt<ParamId> for SharedState {
         self.core.set_param_from_host(id, value);
     }
 
-    fn take_pending_param_notifications(&self) -> u64 {
+    fn take_pending_param_notifications(&self) -> crate::common::ParamBits {
         self.core.take_pending_param_notifications()
     }
 
-    fn requeue_pending_param_notifications(&self, bits: u64) {
+    fn requeue_pending_param_notifications(&self, bits: crate::common::ParamBits) {
         self.core.requeue_pending_param_notifications(bits);
     }
 
-    fn take_pending_gesture_begin(&self) -> u64 {
+    fn take_pending_gesture_begin(&self) -> crate::common::ParamBits {
         self.core.take_pending_gesture_begin()
     }
 
-    fn requeue_pending_gesture_begin(&self, bits: u64) {
+    fn requeue_pending_gesture_begin(&self, bits: crate::common::ParamBits) {
         self.core.requeue_pending_gesture_begin(bits);
     }
 
-    fn take_pending_gesture_end(&self) -> u64 {
+    fn take_pending_gesture_end(&self) -> crate::common::ParamBits {
         self.core.take_pending_gesture_end()
     }
 
-    fn requeue_pending_gesture_end(&self, bits: u64) {
+    fn requeue_pending_gesture_end(&self, bits: crate::common::ParamBits) {
         self.core.requeue_pending_gesture_end(bits);
     }
 }
@@ -217,11 +217,7 @@ impl ParamSpec for ParamId {
 fn runtime_params(shared: &SharedState) -> TransientParams {
     TransientParams {
         band_count: shared.params.get(ParamId::BandCount).round() as usize,
-        split_hz: [
-            shared.params.get(ParamId::Split1) as f32,
-            shared.params.get(ParamId::Split2) as f32,
-            shared.params.get(ParamId::Split3) as f32,
-        ],
+        split_hz: std::array::from_fn(|split| shared.params.get(ParamId::split(split)) as f32),
         bands: std::array::from_fn(|band| BandParams {
             on: shared.params.get_bool(ParamId::band_on(band)),
             range_db: shared.params.get(ParamId::band_range(band)) as f32,
@@ -361,62 +357,68 @@ fn peak_db(samples: &[f32]) -> f32 {
 }
 
 fn param_text(id: ParamId, value: f64) -> String {
+    for split in 0..crate::transient::dsp::MAX_BANDS - 1 {
+        if id == ParamId::split(split) {
+            return format!("{value:.0} Hz");
+        }
+    }
+    for band in 0..crate::transient::dsp::MAX_BANDS {
+        if id == ParamId::band_on(band) {
+            return if value >= 0.5 { "On" } else { "Off" }.to_string();
+        }
+        if id == ParamId::band_range(band) {
+            return format!("{value:.1} dB");
+        }
+        if id == ParamId::band_sensitivity(band) {
+            return format!("{value:.1}");
+        }
+    }
     match id {
         ParamId::BandCount => format!("{value:.0}"),
-        ParamId::Split1 | ParamId::Split2 | ParamId::Split3 => format!("{value:.0} Hz"),
-        ParamId::MasterRange
-        | ParamId::OutputGain
-        | ParamId::Band1Range
-        | ParamId::Band2Range
-        | ParamId::Band3Range
-        | ParamId::Band4Range => format!("{value:.1} dB"),
-        ParamId::MasterSensitivity
-        | ParamId::Band1Sensitivity
-        | ParamId::Band2Sensitivity
-        | ParamId::Band3Sensitivity
-        | ParamId::Band4Sensitivity => format!("{value:.1}"),
+        ParamId::MasterRange | ParamId::OutputGain => format!("{value:.1} dB"),
+        ParamId::MasterSensitivity => format!("{value:.1}"),
         ParamId::Duration | ParamId::Release => format!("{value:.2} ms"),
-        ParamId::Band1On | ParamId::Band2On | ParamId::Band3On | ParamId::Band4On => {
-            if value >= 0.5 {
-                "On".to_string()
-            } else {
-                "Off".to_string()
-            }
-        }
+        _ => format!("{value:.2}"),
     }
 }
 
 fn parse_param_text(id: ParamId, text: &str) -> Option<f64> {
     let text = text.trim();
-    match id {
-        ParamId::BandCount => text.parse().ok(),
-        ParamId::Split1 | ParamId::Split2 | ParamId::Split3 => {
-            text.trim_end_matches("Hz").trim().parse().ok()
+    for split in 0..crate::transient::dsp::MAX_BANDS - 1 {
+        if id == ParamId::split(split) {
+            return text.trim_end_matches("Hz").trim().parse().ok();
         }
-        ParamId::MasterRange
-        | ParamId::OutputGain
-        | ParamId::Band1Range
-        | ParamId::Band2Range
-        | ParamId::Band3Range
-        | ParamId::Band4Range => text
+    }
+    for band in 0..crate::transient::dsp::MAX_BANDS {
+        if id == ParamId::band_on(band) {
+            return match text.to_ascii_lowercase().as_str() {
+                "on" | "1" => Some(1.0),
+                "off" | "0" => Some(0.0),
+                _ => text.parse().ok(),
+            };
+        }
+        if id == ParamId::band_range(band) {
+            return text
+                .trim_end_matches("db")
+                .trim_end_matches("dB")
+                .trim()
+                .parse()
+                .ok();
+        }
+        if id == ParamId::band_sensitivity(band) {
+            return text.parse().ok();
+        }
+    }
+    match id {
+        ParamId::BandCount | ParamId::MasterSensitivity => text.parse().ok(),
+        ParamId::MasterRange | ParamId::OutputGain => text
             .trim_end_matches("db")
             .trim_end_matches("dB")
             .trim()
             .parse()
             .ok(),
-        ParamId::MasterSensitivity
-        | ParamId::Band1Sensitivity
-        | ParamId::Band2Sensitivity
-        | ParamId::Band3Sensitivity
-        | ParamId::Band4Sensitivity => text.parse().ok(),
         ParamId::Duration | ParamId::Release => text.trim_end_matches("ms").trim().parse().ok(),
-        ParamId::Band1On | ParamId::Band2On | ParamId::Band3On | ParamId::Band4On => {
-            match text.to_ascii_lowercase().as_str() {
-                "on" | "1" => Some(1.0),
-                "off" | "0" => Some(0.0),
-                _ => text.parse().ok(),
-            }
-        }
+        _ => text.parse().ok(),
     }
 }
 
@@ -489,19 +491,24 @@ mod tests {
     #[test]
     fn band_helpers_cover_all_bands() {
         for band in 0..crate::transient::dsp::MAX_BANDS {
-            assert_eq!(ParamId::band_on(band).as_index(), 9 + band * 3);
-            assert_eq!(ParamId::band_range(band).as_index(), 10 + band * 3);
-            assert_eq!(ParamId::band_sensitivity(band).as_index(), 11 + band * 3);
+            let base = if band < 4 {
+                9 + band * 3
+            } else {
+                49 + (band - 4) * 3
+            };
+            assert_eq!(ParamId::band_on(band).as_index(), base);
+            assert_eq!(ParamId::band_range(band).as_index(), base + 1);
+            assert_eq!(ParamId::band_sensitivity(band).as_index(), base + 2);
         }
     }
 
     #[test]
     fn state_roundtrip_preserves_dynamic_bands() {
         let shared = SharedState::default();
-        shared.params.set(ParamId::BandCount, 4.0);
+        shared.params.set(ParamId::BandCount, 32.0);
         shared.params.set(ParamId::Split2, 1800.0);
         shared.params.set(ParamId::Band3Range, -8.0);
-        shared.params.set(ParamId::Band4On, 0.0);
+        shared.params.set(ParamId::Band32On, 0.0);
         shared.params.set(ParamId::MasterSensitivity, 3.0);
         let bytes = PluginState::from_runtime(&shared.params)
             .to_bytes(STATE_HEADER_PREFIX)
@@ -510,10 +517,10 @@ mod tests {
         PluginState::from_bytes(&bytes, STATE_HEADER_PREFIX)
             .expect("state should load")
             .apply(&restored.params);
-        assert_eq!(restored.params.get(ParamId::BandCount), 4.0);
+        assert_eq!(restored.params.get(ParamId::BandCount), 32.0);
         assert_eq!(restored.params.get(ParamId::Split2), 1800.0);
         assert_eq!(restored.params.get(ParamId::Band3Range), -8.0);
-        assert!(!restored.params.get_bool(ParamId::Band4On));
+        assert!(!restored.params.get_bool(ParamId::Band32On));
         assert_eq!(restored.params.get(ParamId::MasterSensitivity), 3.0);
     }
 }

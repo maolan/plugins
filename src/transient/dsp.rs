@@ -1,4 +1,4 @@
-pub const MAX_BANDS: usize = 4;
+pub const MAX_BANDS: usize = 32;
 const MAX_SPLITS: usize = MAX_BANDS - 1;
 
 #[derive(Debug, Clone, Copy)]
@@ -34,7 +34,13 @@ impl Default for TransientParams {
     fn default() -> Self {
         Self {
             band_count: 1,
-            split_hz: [120.0, 1000.0, 6000.0],
+            split_hz: std::array::from_fn(|split| {
+                const DEFAULTS: [f32; 3] = [120.0, 1000.0, 6000.0];
+                DEFAULTS.get(split).copied().unwrap_or_else(|| {
+                    let fraction = (split - 2) as f32 / 28.0;
+                    6000.0 * (20_000.0_f32 / 6000.0).powf(fraction)
+                })
+            }),
             bands: [BandParams::default(); MAX_BANDS],
             master_range_db: 0.0,
             master_sensitivity: 0.0,

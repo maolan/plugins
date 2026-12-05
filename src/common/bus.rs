@@ -62,14 +62,14 @@ impl Default for EqBands {
 #[derive(Clone, Copy)]
 pub struct CompressorGrData {
     pub valid_bands: usize,
-    pub gr_db: [f32; 8],
+    pub gr_db: [f32; 32],
 }
 
 impl Default for CompressorGrData {
     fn default() -> Self {
         Self {
             valid_bands: 0,
-            gr_db: [0.0; 8],
+            gr_db: [0.0; 32],
         }
     }
 }
@@ -91,7 +91,7 @@ pub enum PluginType {
 }
 
 pub const BILLBOARD_MAGIC: u32 = 0x4D414F4C;
-pub const BILLBOARD_VERSION: u32 = 1;
+pub const BILLBOARD_VERSION: u32 = 2;
 pub const MAX_SLOTS: usize = 64;
 
 #[repr(C, align(256))]
@@ -127,7 +127,7 @@ pub const BILLBOARD_SIZE: usize =
 
 const _: () = assert!(std::mem::size_of::<BillboardHeader>() == 256);
 const _: () = assert!(std::mem::align_of::<BillboardHeader>() == 256);
-const _: () = assert!(std::mem::size_of::<BillboardSlot>() == 5240);
+const _: () = assert!(std::mem::size_of::<BillboardSlot>() == 5336);
 const _: () = assert!(std::mem::align_of::<BillboardSlot>() == 8);
 
 use std::sync::OnceLock;

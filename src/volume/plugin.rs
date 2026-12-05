@@ -153,27 +153,27 @@ impl crate::common::SharedStateExt<ParamId> for SharedState {
         }
     }
 
-    fn take_pending_param_notifications(&self) -> u64 {
+    fn take_pending_param_notifications(&self) -> crate::common::ParamBits {
         self.core.take_pending_param_notifications()
     }
 
-    fn requeue_pending_param_notifications(&self, bits: u64) {
+    fn requeue_pending_param_notifications(&self, bits: crate::common::ParamBits) {
         self.core.requeue_pending_param_notifications(bits);
     }
 
-    fn take_pending_gesture_begin(&self) -> u64 {
+    fn take_pending_gesture_begin(&self) -> crate::common::ParamBits {
         self.core.take_pending_gesture_begin()
     }
 
-    fn requeue_pending_gesture_begin(&self, bits: u64) {
+    fn requeue_pending_gesture_begin(&self, bits: crate::common::ParamBits) {
         self.core.requeue_pending_gesture_begin(bits);
     }
 
-    fn take_pending_gesture_end(&self) -> u64 {
+    fn take_pending_gesture_end(&self) -> crate::common::ParamBits {
         self.core.take_pending_gesture_end()
     }
 
-    fn requeue_pending_gesture_end(&self, bits: u64) {
+    fn requeue_pending_gesture_end(&self, bits: crate::common::ParamBits) {
         self.core.requeue_pending_gesture_end(bits);
     }
 }
