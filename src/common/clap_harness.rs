@@ -39,7 +39,7 @@ use portable_atomic::AtomicF64;
 use crate::common::bus;
 use crate::common::param_store::ParamStore;
 use crate::common::{
-    ClapParamId, SharedStateExt, apply_param_events, copy_str_to_array,
+    ClapParamId, PARAM_WORDS, ParamBits, SharedStateExt, apply_param_events, copy_str_to_array,
     emit_pending_param_events_to_host,
 };
 
@@ -199,10 +199,10 @@ impl<P: ParamSpec> ParamHost for ParamSharedState<P> {
 pub struct ParamSharedState<P: ParamSpec> {
     pub params: ParamStore<P>,
     sample_rate: AtomicF64,
-    pending_param_notifications: AtomicU64,
-    pending_gesture_begin: AtomicU64,
-    pending_gesture_end: AtomicU64,
-    active_local_gestures: AtomicU64,
+    pending_param_notifications: [AtomicU64; PARAM_WORDS],
+    pending_gesture_begin: [AtomicU64; PARAM_WORDS],
+    pending_gesture_end: [AtomicU64; PARAM_WORDS],
+    active_local_gestures: [AtomicU64; PARAM_WORDS],
     host: AtomicPtr<clap_host>,
     pub poll_notifier: Mutex<Option<PollSubNotifier>>,
 }
@@ -212,10 +212,10 @@ impl<P: ParamSpec> Default for ParamSharedState<P> {
         Self {
             params: ParamStore::with_defaults(&P::defaults()),
             sample_rate: AtomicF64::new(48_000.0),
-            pending_param_notifications: AtomicU64::new(0),
-            pending_gesture_begin: AtomicU64::new(0),
-            pending_gesture_end: AtomicU64::new(0),
-            active_local_gestures: AtomicU64::new(0),
+            pending_param_notifications: std::array::from_fn(|_| AtomicU64::new(0)),
+            pending_gesture_begin: std::array::from_fn(|_| AtomicU64::new(0)),
+            pending_gesture_end: std::array::from_fn(|_| AtomicU64::new(0)),
+            active_local_gestures: std::array::from_fn(|_| AtomicU64::new(0)),
             host: AtomicPtr::new(null_mut()),
             poll_notifier: Mutex::new(None),
         }
@@ -266,9 +266,8 @@ impl<P: ParamSpec> ParamSharedState<P> {
     }
 
     fn mark_param_notification_pending(&self, id: P) {
-        let bit = 1_u64 << (id.as_index() as u32);
-        self.pending_param_notifications
-            .fetch_or(bit, Ordering::AcqRel);
+        let bit = 1_u64 << (id.as_index() % 64);
+        self.pending_param_notifications[id.as_index() / 64].fetch_or(bit, Ordering::AcqRel);
     }
 
     pub fn set_param_outbound_only(&self, id: P, value: f64) {
@@ -276,16 +275,16 @@ impl<P: ParamSpec> ParamSharedState<P> {
     }
 
     pub fn mark_gesture_begin_pending(&self, id: P) {
-        let bit = 1_u64 << (id.as_index() as u32);
-        self.pending_gesture_begin.fetch_or(bit, Ordering::AcqRel);
-        self.active_local_gestures.fetch_or(bit, Ordering::AcqRel);
+        let bit = 1_u64 << (id.as_index() % 64);
+        self.pending_gesture_begin[id.as_index() / 64].fetch_or(bit, Ordering::AcqRel);
+        self.active_local_gestures[id.as_index() / 64].fetch_or(bit, Ordering::AcqRel);
         self.mark_dirty();
     }
 
     pub fn mark_gesture_end_pending(&self, id: P) {
-        let bit = 1_u64 << (id.as_index() as u32);
-        self.pending_gesture_end.fetch_or(bit, Ordering::AcqRel);
-        self.active_local_gestures.fetch_and(!bit, Ordering::AcqRel);
+        let bit = 1_u64 << (id.as_index() % 64);
+        self.pending_gesture_end[id.as_index() / 64].fetch_or(bit, Ordering::AcqRel);
+        self.active_local_gestures[id.as_index() / 64].fetch_and(!bit, Ordering::AcqRel);
         self.mark_dirty();
     }
 
@@ -398,43 +397,48 @@ impl<P: ParamSpec> SharedStateExt<P> for ParamSharedState<P> {
         self.params.get(id)
     }
     fn set_gesture_active(&self, id: P, active: bool) {
-        let bit = 1_u64 << (id.as_index() as u32);
+        let bit = 1_u64 << (id.as_index() % 64);
         if active {
-            self.active_local_gestures.fetch_or(bit, Ordering::AcqRel);
+            self.active_local_gestures[id.as_index() / 64].fetch_or(bit, Ordering::AcqRel);
         } else {
-            self.active_local_gestures.fetch_and(!bit, Ordering::AcqRel);
+            self.active_local_gestures[id.as_index() / 64].fetch_and(!bit, Ordering::AcqRel);
         }
     }
     fn is_gesture_active(&self, id: P) -> bool {
-        let bit = 1_u64 << (id.as_index() as u32);
-        (self.active_local_gestures.load(Ordering::Acquire) & bit) != 0
+        let bit = 1_u64 << (id.as_index() % 64);
+        (self.active_local_gestures[id.as_index() / 64].load(Ordering::Acquire) & bit) != 0
     }
     fn set_param_from_host(&self, id: P, value: f64) {
         self.set_param_internal(id, value, false);
     }
-    fn take_pending_param_notifications(&self) -> u64 {
-        self.pending_param_notifications.swap(0, Ordering::AcqRel)
+    fn take_pending_param_notifications(&self) -> ParamBits {
+        std::array::from_fn(|word| self.pending_param_notifications[word].swap(0, Ordering::AcqRel))
     }
-    fn requeue_pending_param_notifications(&self, bits: u64) {
-        if bits != 0 {
-            self.pending_param_notifications
-                .fetch_or(bits, Ordering::AcqRel);
+    fn requeue_pending_param_notifications(&self, bits: ParamBits) {
+        for (word, bits) in bits.into_iter().enumerate() {
+            if bits != 0 {
+                self.pending_param_notifications[word].fetch_or(bits, Ordering::AcqRel);
+            }
         }
     }
-    fn take_pending_gesture_begin(&self) -> u64 {
-        self.pending_gesture_begin.swap(0, Ordering::AcqRel)
+    fn take_pending_gesture_begin(&self) -> ParamBits {
+        std::array::from_fn(|word| self.pending_gesture_begin[word].swap(0, Ordering::AcqRel))
     }
-    fn requeue_pending_gesture_begin(&self, bits: u64) {
-        if bits != 0 {
-            self.pending_gesture_begin.fetch_or(bits, Ordering::AcqRel);
+    fn requeue_pending_gesture_begin(&self, bits: ParamBits) {
+        for (word, bits) in bits.into_iter().enumerate() {
+            if bits != 0 {
+                self.pending_gesture_begin[word].fetch_or(bits, Ordering::AcqRel);
+            }
         }
     }
-    fn take_pending_gesture_end(&self) -> u64 {
-        self.pending_gesture_end.swap(0, Ordering::AcqRel)
+    fn take_pending_gesture_end(&self) -> ParamBits {
+        std::array::from_fn(|word| self.pending_gesture_end[word].swap(0, Ordering::AcqRel))
     }
-    fn requeue_pending_gesture_end(&self, bits: u64) {
-        if bits != 0 {
-            self.pending_gesture_end.fetch_or(bits, Ordering::AcqRel);
+    fn requeue_pending_gesture_end(&self, bits: ParamBits) {
+        for (word, bits) in bits.into_iter().enumerate() {
+            if bits != 0 {
+                self.pending_gesture_end[word].fetch_or(bits, Ordering::AcqRel);
+            }
         }
     }
 }
@@ -1799,22 +1803,22 @@ macro_rules! delegate_param_shared_ext {
             fn set_param_from_host(&self, id: $P, value: f64) {
                 self.core.set_param_from_host(id, value);
             }
-            fn take_pending_param_notifications(&self) -> u64 {
+            fn take_pending_param_notifications(&self) -> $crate::common::ParamBits {
                 self.core.take_pending_param_notifications()
             }
-            fn requeue_pending_param_notifications(&self, bits: u64) {
+            fn requeue_pending_param_notifications(&self, bits: $crate::common::ParamBits) {
                 self.core.requeue_pending_param_notifications(bits);
             }
-            fn take_pending_gesture_begin(&self) -> u64 {
+            fn take_pending_gesture_begin(&self) -> $crate::common::ParamBits {
                 self.core.take_pending_gesture_begin()
             }
-            fn requeue_pending_gesture_begin(&self, bits: u64) {
+            fn requeue_pending_gesture_begin(&self, bits: $crate::common::ParamBits) {
                 self.core.requeue_pending_gesture_begin(bits);
             }
-            fn take_pending_gesture_end(&self) -> u64 {
+            fn take_pending_gesture_end(&self) -> $crate::common::ParamBits {
                 self.core.take_pending_gesture_end()
             }
-            fn requeue_pending_gesture_end(&self, bits: u64) {
+            fn requeue_pending_gesture_end(&self, bits: $crate::common::ParamBits) {
                 self.core.requeue_pending_gesture_end(bits);
             }
         }

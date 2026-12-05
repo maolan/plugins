@@ -722,9 +722,19 @@ mod tests {
         let _ = update(&mut state, Message::CreateBand(200.0));
         let _ = update(&mut state, Message::CreateBand(8_000.0));
         let _ = update(&mut state, Message::CreateBand(500.0));
-        assert_eq!(state.shared.params.get(ParamId::BandCount), 4.0);
-        assert_eq!(active_splits(&state.shared), [200.0, 2_000.0, 8_000.0]);
-        assert_eq!(state.selected_band, 3);
+        assert_eq!(state.shared.params.get(ParamId::BandCount), 5.0);
+        assert_eq!(
+            active_splits(&state.shared),
+            [200.0, 500.0, 2_000.0, 8_000.0]
+        );
+        assert_eq!(state.selected_band, 2);
+        for band in 5..MAX_BANDS {
+            let _ = update(&mut state, Message::CreateBand(500.0 * (band + 1) as f32));
+        }
+        assert_eq!(state.shared.params.get(ParamId::BandCount), 32.0);
+        assert_eq!(state.selected_band, MAX_BANDS - 1);
+        let _ = update(&mut state, Message::CreateBand(1_000.0));
+        assert_eq!(state.shared.params.get(ParamId::BandCount), 32.0);
     }
 
     #[test]
