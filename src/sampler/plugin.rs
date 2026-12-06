@@ -109,6 +109,7 @@ pub struct SharedState {
     params_version: AtomicU64,
     zones_version: AtomicU64,
     patch_version: AtomicU64,
+    pending_zone_gains: Mutex<HashMap<usize, f32>>,
     pending_param_notifications: Vec<AtomicBool>,
     pending_gesture_begin: Vec<AtomicBool>,
     pending_gesture_end: Vec<AtomicBool>,
@@ -154,6 +155,7 @@ impl Default for SharedState {
             params_version: AtomicU64::new(1),
             zones_version: AtomicU64::new(1),
             patch_version: AtomicU64::new(1),
+            pending_zone_gains: Mutex::new(HashMap::new()),
             pending_param_notifications: (0..ParamId::COUNT)
                 .map(|_| AtomicBool::new(false))
                 .collect(),
@@ -190,7 +192,7 @@ impl Default for SharedState {
 
 impl SharedState {
     #[allow(dead_code)]
-    fn sample_rate(&self) -> f32 {
+    pub(super) fn sample_rate(&self) -> f32 {
         self.sample_rate.load(Ordering::Acquire) as f32
     }
 
@@ -476,6 +478,18 @@ impl SharedState {
 
     pub fn bump_zones_version(&self) {
         self.zones_version.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn set_zone_gain(&self, index: usize, gain_db: f32) {
+        let mut zones = self.zones.load();
+        let Some(zone) = Arc::make_mut(&mut zones).get_mut(index) else {
+            return;
+        };
+        zone.gain_db = gain_db;
+        self.zones.store(zones);
+        self.pending_zone_gains.lock().insert(index, gain_db);
+        self.request_process();
+        self.mark_dirty();
     }
 
     pub fn zones_version(&self) -> u64 {
@@ -1338,6 +1352,7 @@ pub(crate) fn build_zones_from_patch(patch: &Patch) -> Vec<SampleZone> {
                     zone.vel_high,
                     group.name.clone(),
                 );
+                sample_zone.source_zone = Some(Arc::new(zone.clone()));
                 sample_zone.root_key = zone.root_key;
                 sample_zone.key_fade_low = zone.key_fade_low;
                 sample_zone.key_fade_high = zone.key_fade_high;
@@ -1506,13 +1521,6 @@ pub(crate) fn build_export_patch(shared: &SharedState) -> Patch {
         return patch;
     }
 
-    let mut source_zones: Vec<Zone> = base_patch
-        .parts
-        .iter()
-        .flat_map(|part| part.groups.iter())
-        .flat_map(|group| group.zones.iter().cloned())
-        .collect();
-
     let mut groups: Vec<Group> = shared
         .groups
         .load()
@@ -1557,27 +1565,7 @@ pub(crate) fn build_export_patch(shared: &SharedState) -> Patch {
             }
         };
 
-        let mut zone = source_zones
-            .drain(..1)
-            .next()
-            .or_else(|| {
-                editable.files.first().and_then(|path| {
-                    load_audio(path).ok().map(|sample| {
-                        let mut zone = Zone::new_round_robin(
-                            editable.name.clone(),
-                            sample,
-                            ((editable.start_note + editable.end_note) / 2).min(127) as u8,
-                            (editable.start_note as u8, editable.end_note as u8),
-                            (editable.vel_low, editable.vel_high),
-                            Vec::new(),
-                        );
-                        zone.files = editable.files.clone();
-                        zone
-                    })
-                })
-            })
-            .unwrap_or_default();
-        apply_editable_zone_metadata(&mut zone, editable);
+        let zone = build_dsp_zone(editable);
         groups[group_index].zones.push(zone);
     }
 
@@ -1652,7 +1640,7 @@ pub(crate) fn required_output_bus_count(
         .clamp(1, MAX_SAMPLER_BUSES)
 }
 
-fn build_patch_from_zones(groups: &[SampleGroup], zones: &[SampleZone], sample_rate: f32) -> Patch {
+fn build_patch_from_zones(groups: &[SampleGroup], zones: &[SampleZone]) -> Patch {
     let mut zones_by_group: std::collections::HashMap<String, Vec<&SampleZone>> =
         std::collections::HashMap::new();
     for zone in zones {
@@ -1677,7 +1665,7 @@ fn build_patch_from_zones(groups: &[SampleGroup], zones: &[SampleZone], sample_r
                 .remove(&group.name)
                 .unwrap_or_default()
                 .into_iter()
-                .map(|zone| build_dsp_zone(zone, sample_rate))
+                .map(build_dsp_zone)
                 .collect(),
             ..Default::default()
         });
@@ -1686,10 +1674,7 @@ fn build_patch_from_zones(groups: &[SampleGroup], zones: &[SampleZone], sample_r
     for (group_name, group_zones) in zones_by_group {
         dsp_groups.push(Group {
             name: group_name,
-            zones: group_zones
-                .into_iter()
-                .map(|zone| build_dsp_zone(zone, sample_rate))
-                .collect(),
+            zones: group_zones.into_iter().map(build_dsp_zone).collect(),
             ..Default::default()
         });
     }
@@ -1720,111 +1705,33 @@ fn apply_edited_zone_edits(patch: &mut Patch, edits: &HashMap<usize, SampleEditS
     }
 }
 
-fn build_dsp_zone(zone: &SampleZone, sample_rate: f32) -> Zone {
-    let mut variants = Vec::new();
-    for file in &zone.files {
-        if file
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("flac"))
-        {
-            match crate::common::audio_file::decode_file(file) {
-                Ok(audio) => match audio.into_stereo() {
-                    Ok(stereo) => {
-                        let peak = stereo.peak;
-                        let rms = stereo.rms;
-                        let file_sample_rate = stereo.sample_rate;
-                        let (data_l, data_r) = stereo.into_stereo_buffers();
-                        let frames = data_l.len();
-                        variants.push(Arc::new(Sample {
-                            sample_rate: file_sample_rate,
-                            data_l,
-                            data_r,
-                            frames,
-                            peak,
-                            rms,
-                            loop_start: None,
-                            loop_end: None,
-                            cue_points: Vec::new(),
-                        }));
-                    }
-                    Err(_) => variants.push(Arc::new(Sample::silent(sample_rate))),
-                },
-                Err(_) => variants.push(Arc::new(Sample::silent(sample_rate))),
-            }
-        }
-    }
-
-    let (sample, variants) = if variants.is_empty() {
-        (Arc::new(Sample::silent(sample_rate)), Vec::new())
-    } else {
-        let sample = variants[0].clone();
-        (sample, variants)
-    };
-    let mut dsp_zone = Zone::new_round_robin(
-        zone.name.clone(),
-        sample,
-        zone.root_key,
-        (zone.start_note as u8, zone.end_note as u8),
-        (zone.vel_low, zone.vel_high),
-        variants,
+/// Decode newly assigned files on the editor thread, keeping imported and
+/// embedded samples when a file is appended to a round-robin zone.
+pub(super) fn append_zone_file(zone: &mut SampleZone, path: std::path::PathBuf, sample_rate: f32) {
+    let sample = load_audio(&path).unwrap_or_else(|_| Arc::new(Sample::silent(sample_rate)));
+    let empty = zone.source_zone.is_none();
+    let source = Arc::make_mut(
+        zone.source_zone
+            .get_or_insert_with(|| Arc::new(Zone::default())),
     );
-    dsp_zone.key_fade_low = zone.key_fade_low;
-    dsp_zone.key_fade_high = zone.key_fade_high;
-    dsp_zone.vel_fade_low = zone.vel_fade_low;
-    dsp_zone.vel_fade_high = zone.vel_fade_high;
-    dsp_zone.key_fade_in = zone.key_fade_in;
-    dsp_zone.key_fade_out = zone.key_fade_out;
-    dsp_zone.vel_fade_in = zone.vel_fade_in;
-    dsp_zone.vel_fade_out = zone.vel_fade_out;
-    dsp_zone.pitch_offset = zone.pitch_offset;
-    dsp_zone.key_tracking = zone.key_tracking;
-    dsp_zone.velocity_curve = zone.velocity_curve;
-    dsp_zone.key_tracking_curve = zone.key_tracking_curve;
-    dsp_zone.gain_db = zone.gain_db;
-    dsp_zone.pan = zone.pan;
-    dsp_zone.output = zone.output;
-    dsp_zone.width = zone.width;
-    dsp_zone.position = zone.position;
-    dsp_zone.amp_keytrack_db = zone.amp_keytrack_db;
-    dsp_zone.reverse = zone.reverse;
-    dsp_zone.play_mode = zone.play_mode;
-    dsp_zone.loop_mode = zone.loop_mode;
-    dsp_zone.loop_direction = zone.loop_direction;
-    dsp_zone.loop_start = zone.loop_start;
-    dsp_zone.loop_end = zone.loop_end;
-    dsp_zone.loop_count = zone.loop_count;
-    dsp_zone.loop_crossfade = zone.loop_crossfade;
-    dsp_zone.start_offset = zone.start_offset;
-    dsp_zone.offset_random = zone.offset_random;
-    dsp_zone.end_offset = zone.end_offset;
-    dsp_zone.delay = zone.delay;
-    dsp_zone.delay_random = zone.delay_random;
-    dsp_zone.pitch_bend_up = zone.pitch_bend_up;
-    dsp_zone.pitch_bend_down = zone.pitch_bend_down;
-    dsp_zone.variant_mode = zone.variant_mode;
-    dsp_zone.channel_low = zone.channel_low;
-    dsp_zone.channel_high = zone.channel_high;
-    dsp_zone.pitch_bend_low = zone.pitch_bend_low;
-    dsp_zone.pitch_bend_high = zone.pitch_bend_high;
-    dsp_zone.cc_conditions = zone.cc_conditions.clone();
-    dsp_zone.random_low = zone.random_low;
-    dsp_zone.random_high = zone.random_high;
-    dsp_zone.seq_length = zone.seq_length;
-    dsp_zone.seq_position = zone.seq_position;
-    dsp_zone.off_by = zone.off_by;
-    dsp_zone.off_mode = zone.off_mode;
-    dsp_zone.amp_veltrack = zone.amp_veltrack;
-    dsp_zone.count = zone.count;
-    dsp_zone.mod_matrix = zone.mod_matrix.clone();
-    dsp_zone.extra_sfz_opcodes = zone.extra_sfz_opcodes.clone();
-    dsp_zone.files = zone.files.clone();
+    if empty {
+        source.sample = Arc::clone(&sample);
+    } else if source.variants.is_empty() {
+        source.variants.push(Arc::clone(&source.sample));
+    }
+    source.variants.push(sample);
+    zone.files.push(path);
+    source.files.clone_from(&zone.files);
+}
+
+fn build_dsp_zone(zone: &SampleZone) -> Zone {
+    let mut dsp_zone = zone.source_zone.as_deref().cloned().unwrap_or_default();
+    apply_editable_zone_metadata(&mut dsp_zone, zone);
     dsp_zone
 }
 
 struct AudioProcessor {
     engine: SamplerEngine,
-    sample_rate: f32,
     group_outputs: Vec<(Vec<f32>, Vec<f32>)>,
     last_params_version: u64,
     last_zones_version: u64,
@@ -1836,7 +1743,6 @@ impl AudioProcessor {
         let sample_rate_f = sample_rate as f32;
         Self {
             engine: SamplerEngine::new(sample_rate_f, 32),
-            sample_rate: sample_rate_f,
             group_outputs: vec![(
                 vec![0.0; max_frames as usize],
                 vec![0.0; max_frames as usize],
@@ -1930,8 +1836,16 @@ impl AudioProcessor {
         self.engine.set_pitch_bend(0.0);
     }
 
+    fn apply_pending_zone_gains(&mut self, shared: &SharedState) {
+        let updates = std::mem::take(&mut *shared.pending_zone_gains.lock());
+        for (index, gain_db) in updates {
+            self.engine.set_zone_gain(index, gain_db);
+        }
+    }
+
     fn process(&mut self, shared: &SharedState, process: &mut Process) -> clap_process_status {
         let frames = process.frames_count() as usize;
+        self.apply_pending_zone_gains(shared);
 
         let mut changed_params: [Option<(ParamId, f64)>; 32] = [None; 32];
         let overflow = apply_param_events_sampler(
@@ -2087,7 +2001,7 @@ impl AudioProcessor {
         if zones_version != self.last_zones_version {
             let zones = shared.zones.load();
             let groups = shared.groups.load();
-            let mut patch = build_patch_from_zones(&groups, &zones, self.sample_rate);
+            let mut patch = build_patch_from_zones(&groups, &zones);
             let edited_zone_edits = shared.edited_zone_edits.lock().clone();
             apply_edited_zone_edits(&mut patch, &edited_zone_edits);
             self.engine.set_patch(patch);
@@ -3262,6 +3176,89 @@ mod tests {
                 "apply_param_id returned false for {id:?}"
             );
         }
+    }
+
+    #[test]
+    fn zone_edits_keep_loaded_samples_playable() {
+        let sample = Arc::new(Sample::from_i16_mono(48_000.0, &[16000; 512]));
+        let mut zone = Zone::new_round_robin(
+            "Kick".into(),
+            Arc::clone(&sample),
+            36,
+            (36, 36),
+            (1, 127),
+            vec![Arc::clone(&sample)],
+        );
+        zone.files.push(PathBuf::from("kick.wav"));
+        let mut patch = Patch::default();
+        patch.parts[0].groups = vec![Group {
+            zones: vec![zone],
+            ..Group::default()
+        }];
+        let mut zones = build_zones_from_patch(&patch);
+        zones[0].pan = 0.25;
+        let edited = build_patch_from_zones(&build_groups_from_patch(&patch), &zones);
+        let zone = &edited.parts[0].groups[0].zones[0];
+        assert!(Arc::ptr_eq(&sample, &zone.sample));
+        assert!(Arc::ptr_eq(&sample, &zone.variants[0]));
+        assert_eq!(zone.pan, 0.25);
+        let mut engine = SamplerEngine::new(48_000.0, 4);
+        engine.set_patch(edited);
+        engine.note_on(36, 100, 0);
+        let mut outputs = vec![(vec![0.0; 128], vec![0.0; 128])];
+        engine.process_group_outputs(&mut outputs, 128);
+        assert!(outputs[0].0.iter().any(|value| value.abs() > 0.001));
+    }
+
+    #[test]
+    fn zone_gain_updates_engine_without_rebuilding_zones() {
+        let sample = Arc::new(Sample::from_i16_mono(48_000.0, &[16000; 512]));
+        let zone = Zone::new_round_robin(
+            "Kick".into(),
+            Arc::clone(&sample),
+            36,
+            (36, 36),
+            (1, 127),
+            vec![sample],
+        );
+        let mut patch = Patch::default();
+        patch.parts[0].groups = vec![Group {
+            zones: vec![zone],
+            ..Group::default()
+        }];
+        let shared = SharedState::default();
+        shared.zones.store(Arc::new(build_zones_from_patch(&patch)));
+        shared
+            .groups
+            .store(Arc::new(build_groups_from_patch(&patch)));
+        let zones_version = shared.zones_version();
+        let mut processor = AudioProcessor::new(48_000.0, 128);
+        processor.engine.set_patch(patch);
+
+        let render_peak = |engine: &mut SamplerEngine| {
+            engine.note_on(36, 100, 0);
+            let mut outputs = vec![(vec![0.0; 128], vec![0.0; 128])];
+            engine.process_group_outputs(&mut outputs, 128);
+            outputs[0]
+                .0
+                .iter()
+                .map(|value| value.abs())
+                .fold(0.0f32, f32::max)
+        };
+        let peak_before = render_peak(&mut processor.engine);
+        processor.engine.all_sound_off();
+        shared.set_zone_gain(0, -6.0);
+
+        assert_eq!(shared.zones_version(), zones_version);
+        assert_eq!(shared.zones.load()[0].gain_db, -6.0);
+        processor.apply_pending_zone_gains(&shared);
+        assert_eq!(
+            processor.engine.patch().parts[0].groups[0].zones[0].gain_db,
+            -6.0
+        );
+        let peak_after = render_peak(&mut processor.engine);
+        assert!(peak_before > 0.0);
+        assert!((peak_after / peak_before - 10.0f32.powf(-6.0 / 20.0)).abs() < 0.001);
     }
 
     #[test]

@@ -165,6 +165,8 @@ impl SampleGroup {
 
 #[derive(Debug, Clone)]
 pub struct SampleZone {
+    /// Loaded audio and instrument-specific settings retained across metadata edits.
+    pub source_zone: Option<Arc<crate::sampler::dsp::zone::Zone>>,
     pub name: String,
     pub files: Vec<PathBuf>,
     pub start_note: usize,
@@ -235,6 +237,7 @@ impl SampleZone {
         group: String,
     ) -> Self {
         Self {
+            source_zone: None,
             name,
             files,
             start_note,
@@ -405,6 +408,7 @@ impl SampleZone {
             };
         }
         Self {
+            source_zone: None,
             name: state.name.clone(),
             files: state.files.iter().map(PathBuf::from).collect(),
             start_note: state.start_note,
