@@ -1566,7 +1566,11 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                                 && zone.vel_low <= velocity
                                 && velocity <= zone.vel_high
                         }) {
-                            zone.files.push(file);
+                            crate::sampler::plugin::append_zone_file(
+                                zone,
+                                file,
+                                state.shared.sample_rate(),
+                            );
                         }
                     } else {
                         let name = unique_zone_name(&zones, "New Zone");
@@ -1588,15 +1592,21 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                             state.shared.groups.store(groups);
                             state.shared.request_audio_ports_rescan();
                         }
-                        Arc::make_mut(&mut zones).push(SampleZone::new_basic(
+                        let mut zone = SampleZone::new_basic(
                             name,
-                            vec![file],
+                            Vec::new(),
                             start_note,
                             end_note,
                             vel_low,
                             vel_high,
                             group,
-                        ));
+                        );
+                        crate::sampler::plugin::append_zone_file(
+                            &mut zone,
+                            file,
+                            state.shared.sample_rate(),
+                        );
+                        Arc::make_mut(&mut zones).push(zone);
                     }
                     state.shared.zones.store(zones);
                     state.shared.bump_zones_version();
@@ -1993,6 +2003,12 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 break 'task task;
             }
             Message::SetEditingZoneValue(field, value) => {
+                if field == ZoneEditField::GainDb {
+                    if let Some(index) = state.editing_zone_index {
+                        state.shared.set_zone_gain(index, value.clamp(-96.0, 24.0));
+                    }
+                    break 'task Task::none();
+                }
                 if let Some(index) = state.editing_zone_index {
                     let mut zones = state.shared.zones.load();
                     if let Some(zone) = Arc::make_mut(&mut zones).get_mut(index) {

@@ -169,6 +169,24 @@ impl SamplerEngine {
         &mut self.patch
     }
 
+    pub fn set_zone_gain(&mut self, index: usize, gain_db: f32) {
+        let Some(zone) = self
+            .patch
+            .parts
+            .iter_mut()
+            .flat_map(|part| part.groups.iter_mut())
+            .flat_map(|group| group.zones.iter_mut())
+            .nth(index)
+        else {
+            return;
+        };
+        zone.gain_db = gain_db;
+        let key = zone as *const Zone as usize;
+        if let Some(cached) = self.zone_cache.get_mut(&key) {
+            Arc::make_mut(cached).gain_db = gain_db;
+        }
+    }
+
     pub fn set_play_mode(&mut self, mode: PlayMode) {
         self.play_mode = mode;
     }
