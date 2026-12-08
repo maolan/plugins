@@ -35,6 +35,10 @@ pub enum ParamId {
     TomPan2 = 23,
     TomPan3 = 24,
     TomPan4 = 25,
+    Balance9 = 26,
+    Balance10 = 27,
+    Balance11 = 28,
+    Balance12 = 29,
 }
 
 impl ParamId {
@@ -74,6 +78,10 @@ impl ParamId {
             23 => Some(ParamId::TomPan2),
             24 => Some(ParamId::TomPan3),
             25 => Some(ParamId::TomPan4),
+            26 => Some(ParamId::Balance9),
+            27 => Some(ParamId::Balance10),
+            28 => Some(ParamId::Balance11),
+            29 => Some(ParamId::Balance12),
             _ => None,
         }
     }
@@ -289,6 +297,15 @@ pub const PARAMS: &[ParamDef] = &[
         default: 0.0,
     },
     ParamDef {
+        id: ParamId::Balance9,
+        name: "Balance 17-18",
+        module: "Balance",
+        flags: CLAP_PARAM_IS_AUTOMATABLE,
+        min: -1.0,
+        max: 1.0,
+        default: 0.0,
+    },
+    ParamDef {
         id: ParamId::TomPan1,
         name: "Tom 1 Pan",
         module: "Toms",
@@ -342,7 +359,7 @@ pub fn sanitize_param_value(id: ParamId, value: f64) -> f64 {
     }
 }
 
-const MAX_PARAM_ID: usize = ParamId::TomPan4 as usize;
+const MAX_PARAM_ID: usize = ParamId::Balance12 as usize;
 
 #[derive(Debug)]
 pub struct ParamStore {

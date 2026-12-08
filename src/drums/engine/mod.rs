@@ -23,10 +23,33 @@ pub use audio_file::{LoadedAudioFile, load_kit_audio, load_wav_channels, resampl
 pub use filters::{LatencyFilter, PowermapFilter, StaminaFilter, VelocityFilter};
 pub use voice::{ChannelSide, EventType, Voice, VoiceEvent};
 
-pub const MAX_CHANNELS: usize = 16;
+pub const MAX_CHANNELS: usize = 20;
+pub const OUTPUT_PORT_COUNT: usize = 11;
+pub const STEREO_OUTPUT_PORT_COUNT: usize = 9;
 pub const MAX_VOICES: usize = 128;
 const TOM_OUT_INDEX: usize = 3;
+const AMBIENCE_OUT_INDEX: usize = 7;
+const OVERHEAD_OUT_INDEX: usize = 8;
+const KICK_TRIGGER_OUT_INDEX: usize = 9;
+const SNARE_TRIGGER_OUT_INDEX: usize = 10;
 const TOM_PAN_COUNT: usize = 4;
+
+pub const fn output_channel_range(output_index: usize) -> (usize, usize) {
+    let stereo_index = if output_index < STEREO_OUTPUT_PORT_COUNT {
+        output_index
+    } else {
+        STEREO_OUTPUT_PORT_COUNT
+    };
+    let offset = stereo_index * 2 + output_index.saturating_sub(STEREO_OUTPUT_PORT_COUNT);
+    let channel_count = if output_index < STEREO_OUTPUT_PORT_COUNT {
+        2
+    } else if output_index < OUTPUT_PORT_COUNT {
+        1
+    } else {
+        0
+    };
+    (offset, channel_count)
+}
 
 pub(crate) fn load_pool() -> &'static rayon::ThreadPool {
     use std::sync::OnceLock;
@@ -813,7 +836,7 @@ impl DrumGizmoEngine {
                 if let Some(instr) = kit.instruments.get(event.instrument_index) {
                     let enable_normalized = *self.enable_normalized.read();
                     let out_map = self.out_map.read();
-                    let out_index = out_map.get(&instr.name).copied().unwrap_or(0);
+                    let instrument_out_index = out_map.get(&instr.name).copied().unwrap_or(0);
                     drop(out_map);
                     let tom_map = self.tom_map.read();
                     let tom_index = tom_map.get(&instr.name).copied();
@@ -919,7 +942,10 @@ impl DrumGizmoEngine {
                                     rampdown_samples: None,
                                     rampdown_total: 0,
                                     delay_remaining: delay_samples,
-                                    out_index,
+                                    out_index: output_index_for_channel(
+                                        instrument_out_index,
+                                        &af.channel,
+                                    ),
                                     pan,
                                     side: channel_name_to_side(&instr.name, &af.channel),
                                     cached_buffer: buffer.as_ptr(),
@@ -929,19 +955,7 @@ impl DrumGizmoEngine {
                         }
                     }
 
-                    if !new_voice.playbacks.is_empty() {
-                        let num_both = new_voice
-                            .playbacks
-                            .iter()
-                            .filter(|pb| matches!(pb.side, ChannelSide::Both))
-                            .count();
-                        if num_both > 1 {
-                            let channel_gain = 1.0 / (num_both as f32).sqrt();
-                            for pb in &mut new_voice.playbacks {
-                                pb.gain *= channel_gain;
-                            }
-                        }
-                    }
+                    normalize_output_channel_gains(&mut new_voice.playbacks);
 
                     if new_voice.playbacks.is_empty() {
                         state.voice_pool.push(new_voice);
@@ -1045,8 +1059,8 @@ impl DrumGizmoEngine {
                     continue;
                 }
 
-                let left_idx = playback.out_index * 2;
-                let right_idx = left_idx + 1;
+                let (left_idx, channel_count) = output_channel_range(playback.out_index);
+                let right_idx = (channel_count == 2).then_some(left_idx + 1);
 
                 let (mut out_left, mut out_right) = {
                     let l = if left_idx < outputs.len() {
@@ -1054,11 +1068,9 @@ impl DrumGizmoEngine {
                     } else {
                         None
                     };
-                    let r = if right_idx < outputs.len() {
-                        outputs[right_idx].take()
-                    } else {
-                        None
-                    };
+                    let r = right_idx
+                        .filter(|index| *index < outputs.len())
+                        .and_then(|index| outputs[index].take());
                     (l, r)
                 };
                 if out_left.is_none() && out_right.is_none() {
@@ -1091,8 +1103,11 @@ impl DrumGizmoEngine {
                         };
 
                         let out_idx = i + delay_skip;
-                        let (left_gain, right_gain) =
-                            pan_gains(playback.side, playback.pan.clamp(-1.0, 1.0));
+                        let (left_gain, right_gain) = if channel_count == 1 {
+                            (1.0, 0.0)
+                        } else {
+                            pan_gains(playback.side, playback.pan.clamp(-1.0, 1.0))
+                        };
                         if let Some(out) = out_left.as_mut()
                             && out_idx < out.len()
                         {
@@ -1109,7 +1124,10 @@ impl DrumGizmoEngine {
                 if left_idx < outputs.len() && out_left.is_some() {
                     outputs[left_idx] = out_left;
                 }
-                if right_idx < outputs.len() && out_right.is_some() {
+                if let Some(right_idx) = right_idx
+                    && right_idx < outputs.len()
+                    && out_right.is_some()
+                {
                     outputs[right_idx] = out_right;
                 }
             }
@@ -1203,8 +1221,8 @@ impl DrumGizmoEngine {
                 }
                 all_finished = false;
 
-                let out_l = playback.out_index * 2;
-                let out_r = out_l + 1;
+                let (out_l, channel_count) = output_channel_range(playback.out_index);
+                let out_r = (channel_count == 2).then_some(out_l + 1);
 
                 for i in 0..frames {
                     if playback.delay_remaining > 0 {
@@ -1231,33 +1249,16 @@ impl DrumGizmoEngine {
                         playback.gain
                     };
 
-                    let (left_gain, right_gain) =
-                        pan_gains(playback.side, playback.pan.clamp(-1.0, 1.0));
-                    match playback.side {
-                        ChannelSide::Left => {
-                            if out_l < outputs.len() {
-                                outputs[out_l][i] += sample * gain * left_gain;
-                            }
-                            if out_r < outputs.len() {
-                                outputs[out_r][i] += sample * gain * right_gain;
-                            }
-                        }
-                        ChannelSide::Right => {
-                            if out_l < outputs.len() {
-                                outputs[out_l][i] += sample * gain * left_gain;
-                            }
-                            if out_r < outputs.len() {
-                                outputs[out_r][i] += sample * gain * right_gain;
-                            }
-                        }
-                        ChannelSide::Both => {
-                            if out_l < outputs.len() {
-                                outputs[out_l][i] += sample * gain * left_gain;
-                            }
-                            if out_r < outputs.len() {
-                                outputs[out_r][i] += sample * gain * right_gain;
-                            }
-                        }
+                    let (left_gain, right_gain) = if channel_count == 1 {
+                        (1.0, 0.0)
+                    } else {
+                        pan_gains(playback.side, playback.pan.clamp(-1.0, 1.0))
+                    };
+                    if out_l < outputs.len() {
+                        outputs[out_l][i] += sample * gain * left_gain;
+                    }
+                    if let Some(out_r) = out_r.filter(|index| *index < outputs.len()) {
+                        outputs[out_r][i] += sample * gain * right_gain;
                     }
 
                     playback.position += 1.0;
@@ -1291,6 +1292,28 @@ fn playback_position_max(playbacks: &[ChannelPlayback]) -> usize {
         .unwrap_or(0)
 }
 
+fn normalize_output_channel_gains(playbacks: &mut [ChannelPlayback]) {
+    let output_count = playbacks
+        .iter()
+        .map(|pb| pb.out_index)
+        .max()
+        .map_or(0, |index| index + 1);
+    for out_index in 0..output_count {
+        let num_audible_both = playbacks
+            .iter()
+            .filter(|pb| {
+                pb.out_index == out_index && pb.gain > 0.0 && matches!(pb.side, ChannelSide::Both)
+            })
+            .count();
+        if num_audible_both > 1 {
+            let channel_gain = 1.0 / (num_audible_both as f32).sqrt();
+            for pb in playbacks.iter_mut().filter(|pb| pb.out_index == out_index) {
+                pb.gain *= channel_gain;
+            }
+        }
+    }
+}
+
 fn build_output_maps(kit: &DrumKit) -> (HashMap<String, usize>, HashMap<String, usize>) {
     let mut out_map = HashMap::new();
     let mut tom_map = HashMap::new();
@@ -1306,6 +1329,31 @@ fn build_output_maps(kit: &DrumKit) -> (HashMap<String, usize>, HashMap<String, 
     }
 
     (out_map, tom_map)
+}
+
+fn output_index_for_channel(instrument_out_index: usize, channel_name: &str) -> usize {
+    let name = channel_name.to_lowercase();
+    if name == "alesis" || name == "trigger" {
+        KICK_TRIGGER_OUT_INDEX
+    } else if name.contains("snare") && name.contains("trigger") {
+        SNARE_TRIGGER_OUT_INDEX
+    } else if name.starts_with("oh") || name.contains("overhead") {
+        OVERHEAD_OUT_INDEX
+    } else if name.starts_with("amb") || name.contains("room") {
+        AMBIENCE_OUT_INDEX
+    } else if name.contains("kick") || name.contains("kdrum") {
+        0
+    } else if name.contains("snare") {
+        1
+    } else if name.contains("hihat") || name == "hh" {
+        2
+    } else if is_tom_name(&name) {
+        TOM_OUT_INDEX
+    } else if name.contains("ride") {
+        4
+    } else {
+        instrument_out_index
+    }
 }
 
 fn instrument_to_out(name: &str) -> usize {
@@ -1455,6 +1503,105 @@ mod tests {
 
         assert_eq!(tom_map.get("Tom Low"), Some(&0));
         assert!(!tom_map.values().any(|slot| *slot >= 1));
+    }
+
+    #[test]
+    fn sample_channels_route_to_their_dedicated_outputs() {
+        let cases = [
+            ("Alesis", KICK_TRIGGER_OUT_INDEX),
+            ("Trigger", KICK_TRIGGER_OUT_INDEX),
+            ("Snare trigger", SNARE_TRIGGER_OUT_INDEX),
+            ("Snare_trigger", SNARE_TRIGGER_OUT_INDEX),
+            ("OHLeft", OVERHEAD_OUT_INDEX),
+            ("OHRight", OVERHEAD_OUT_INDEX),
+            ("OHCenter", OVERHEAD_OUT_INDEX),
+            ("OHL", OVERHEAD_OUT_INDEX),
+            ("OHR", OVERHEAD_OUT_INDEX),
+            ("OH-L", OVERHEAD_OUT_INDEX),
+            ("OH-R", OVERHEAD_OUT_INDEX),
+            ("AmbLeft", AMBIENCE_OUT_INDEX),
+            ("AmbRight", AMBIENCE_OUT_INDEX),
+            ("AmbL", AMBIENCE_OUT_INDEX),
+            ("AmbR", AMBIENCE_OUT_INDEX),
+            ("Room-L", AMBIENCE_OUT_INDEX),
+            ("Room-R", AMBIENCE_OUT_INDEX),
+            ("KDrumInside", 0),
+            ("KDrumOutside", 0),
+            ("Kdrum_back", 0),
+            ("Kdrum_front", 0),
+            ("KdrumL", 0),
+            ("KdrumR", 0),
+            ("kick", 0),
+            ("SnareTop", 1),
+            ("SnareBottom", 1),
+            ("Snare_top", 1),
+            ("Snare_bottom", 1),
+            ("snare", 1),
+            ("Hihat", 2),
+            ("Tom1", TOM_OUT_INDEX),
+            ("FTom1", TOM_OUT_INDEX),
+            ("Floor", TOM_OUT_INDEX),
+            ("RideL", 4),
+            ("RideR", 4),
+            ("Ride", 4),
+        ];
+        for (channel, expected) in cases {
+            assert_eq!(output_index_for_channel(6, channel), expected, "{channel}");
+        }
+        assert_eq!(output_index_for_channel(6, "China"), 6);
+    }
+
+    #[test]
+    fn trigger_outputs_are_mono_and_share_one_kick_trigger_port() {
+        assert_eq!(
+            output_index_for_channel(0, "Alesis"),
+            output_index_for_channel(0, "Trigger")
+        );
+        assert_eq!(output_channel_range(OVERHEAD_OUT_INDEX), (16, 2));
+        assert_eq!(output_channel_range(KICK_TRIGGER_OUT_INDEX), (18, 1));
+        assert_eq!(output_channel_range(SNARE_TRIGGER_OUT_INDEX), (19, 1));
+        assert_eq!(OUTPUT_PORT_COUNT, 11);
+        assert_eq!(MAX_CHANNELS, 20);
+    }
+
+    fn playback(out_index: usize, side: ChannelSide, gain: f32) -> ChannelPlayback {
+        ChannelPlayback {
+            out_index,
+            side,
+            gain,
+            ..ChannelPlayback::default()
+        }
+    }
+
+    #[test]
+    fn output_channel_normalization_is_independent_per_output() {
+        let mut playbacks = [
+            playback(0, ChannelSide::Both, 1.0),
+            playback(0, ChannelSide::Both, 1.0),
+            playback(1, ChannelSide::Both, 1.0),
+        ];
+
+        normalize_output_channel_gains(&mut playbacks);
+
+        let expected = 1.0 / 2.0_f32.sqrt();
+        assert!((playbacks[0].gain - expected).abs() < f32::EPSILON);
+        assert!((playbacks[1].gain - expected).abs() < f32::EPSILON);
+        assert_eq!(playbacks[2].gain, 1.0);
+    }
+
+    #[test]
+    fn silent_bleed_channels_do_not_reduce_output_gain() {
+        let mut playbacks = [
+            playback(0, ChannelSide::Both, 1.0),
+            playback(0, ChannelSide::Both, 0.0),
+            playback(0, ChannelSide::Left, 1.0),
+        ];
+
+        normalize_output_channel_gains(&mut playbacks);
+
+        assert_eq!(playbacks[0].gain, 1.0);
+        assert_eq!(playbacks[1].gain, 0.0);
+        assert_eq!(playbacks[2].gain, 1.0);
     }
 
     #[test]

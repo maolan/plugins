@@ -278,7 +278,7 @@ fn start_engine_load(state: &mut State, xml_path: String) -> Task<Message> {
             Ok(()) => {
                 *state.shared.midimap_path.write() = midimap_path.to_string_lossy().into_owned();
                 state.shared.mark_dirty();
-                state.shared.note_names_changed();
+                state.shared.rebuild_note_names();
             }
             Err(err) => {
                 *state.shared.last_error.write() = Some(format!("Failed to load midimap: {err}"));
@@ -434,6 +434,7 @@ fn balance_param_id(pair: usize) -> ParamId {
         5 => ParamId::Balance6,
         6 => ParamId::Balance7,
         7 => ParamId::Balance8,
+        8 => ParamId::Balance9,
         _ => ParamId::Balance1,
     }
 }
@@ -448,6 +449,7 @@ fn balance_label(pair: usize) -> &'static str {
         5 => "Crash",
         6 => "China/Splash",
         7 => "Ambience",
+        8 => "Overhead",
         _ => "Out",
     }
 }
@@ -523,24 +525,14 @@ fn view(state: &State) -> Element<'_, Message> {
     };
 
     let mut balance_rows = Vec::new();
-    for row in 0..4 {
+    for row in 0..crate::drums::engine::STEREO_OUTPUT_PORT_COUNT.div_ceil(2) {
         let left_pair = row * 2;
         let right_pair = left_pair + 1;
         let left_label = balance_label(left_pair);
-        let right_label = balance_label(right_pair);
         let left_value = state.shared.params.get(balance_param_id(left_pair)) as f32;
-        let right_value = state.shared.params.get(balance_param_id(right_pair)) as f32;
 
         let left_slider = horizontal_slider(-1.0..=1.0, left_value, move |v| {
             Message::BalanceChanged(left_pair, v)
-        })
-        .step(0.01)
-        .double_click_reset(0.0)
-        .width(Length::Fixed(140.0))
-        .height(Length::Fixed(12.0));
-
-        let right_slider = horizontal_slider(-1.0..=1.0, right_value, move |v| {
-            Message::BalanceChanged(right_pair, v)
         })
         .step(0.01)
         .double_click_reset(0.0)
@@ -551,13 +543,27 @@ fn view(state: &State) -> Element<'_, Message> {
             .spacing(2)
             .align_x(Alignment::Center)
             .width(Length::Fixed(160.0));
-        let right_col = column![text(right_label).size(11), right_slider]
-            .spacing(2)
-            .align_x(Alignment::Center)
-            .width(Length::Fixed(160.0));
+        let mut columns: Vec<Element<'_, Message>> = vec![left_col.into()];
+
+        if right_pair < crate::drums::engine::STEREO_OUTPUT_PORT_COUNT {
+            let right_label = balance_label(right_pair);
+            let right_value = state.shared.params.get(balance_param_id(right_pair)) as f32;
+            let right_slider = horizontal_slider(-1.0..=1.0, right_value, move |v| {
+                Message::BalanceChanged(right_pair, v)
+            })
+            .step(0.01)
+            .double_click_reset(0.0)
+            .width(Length::Fixed(140.0))
+            .height(Length::Fixed(12.0));
+            let right_col = column![text(right_label).size(11), right_slider]
+                .spacing(2)
+                .align_x(Alignment::Center)
+                .width(Length::Fixed(160.0));
+            columns.push(right_col.into());
+        }
 
         balance_rows.push(
-            maolan_baseview::iced::widget::row![left_col, right_col]
+            maolan_baseview::iced::widget::row(columns)
                 .spacing(8)
                 .align_y(Alignment::Center)
                 .into(),

@@ -27,7 +27,10 @@ use crate::common::clap_harness::{Processor, SharedBase};
 use crate::common::{bus, fft, resource_directory};
 use crate::drums::{
     download,
-    engine::{DrumGizmoEngine, EventType, MAX_CHANNELS, VoiceEvent, limiter::Limiter},
+    engine::{
+        DrumGizmoEngine, EventType, MAX_CHANNELS, OUTPUT_PORT_COUNT, STEREO_OUTPUT_PORT_COUNT,
+        VoiceEvent, limiter::Limiter, output_channel_range,
+    },
     gui::GuiBridge,
     params::{PARAMS, ParamId, sanitize_param_value},
     shared::SharedState,
@@ -107,21 +110,21 @@ impl AudioProcessor {
 
         let mut out_outputs: [Option<&mut [f32]>; MAX_CHANNELS] = std::array::from_fn(|_| None);
         let output_count = process.audio_outputs_count() as usize;
-        let output_channels = output_count.min(MAX_CHANNELS / 2) * 2;
-        for out in 0..output_count.min(MAX_CHANNELS / 2) {
+        for out in 0..output_count.min(OUTPUT_PORT_COUNT) {
             let mut port = process.audio_outputs(out as u32);
+            let (channel_offset, channel_count) = output_channel_range(out);
             if port.channel_count() >= 1 {
                 unsafe {
                     let buf_l = std::slice::from_raw_parts_mut(port.data32(0).as_mut_ptr(), frames);
                     buf_l.fill(0.0);
-                    out_outputs[out * 2] = Some(buf_l);
+                    out_outputs[channel_offset] = Some(buf_l);
                 }
             }
-            if port.channel_count() >= 2 {
+            if channel_count == 2 && port.channel_count() >= 2 {
                 unsafe {
                     let buf_r = std::slice::from_raw_parts_mut(port.data32(1).as_mut_ptr(), frames);
                     buf_r.fill(0.0);
-                    out_outputs[out * 2 + 1] = Some(buf_r);
+                    out_outputs[channel_offset + 1] = Some(buf_r);
                 }
             }
         }
@@ -208,8 +211,7 @@ impl AudioProcessor {
             self.last_params_version = params_version;
         }
         if !bypass && kit_ready {
-            self.engine
-                .render_outputs(frames, &mut out_outputs[..output_channels]);
+            self.engine.render_outputs(frames, &mut out_outputs);
         }
 
         let gain = 10.0_f32.powf(self.shared.params.get(ParamId::MasterGain) as f32 * 0.05);
@@ -217,7 +219,7 @@ impl AudioProcessor {
             crate::simd::mul_inplace(buf, gain);
         }
 
-        for pair in 0..(MAX_CHANNELS / 2) {
+        for pair in 0..STEREO_OUTPUT_PORT_COUNT {
             let left = pair * 2;
             let right = left + 1;
             let balance_id = match pair {
@@ -229,6 +231,7 @@ impl AudioProcessor {
                 5 => ParamId::Balance6,
                 6 => ParamId::Balance7,
                 7 => ParamId::Balance8,
+                8 => ParamId::Balance9,
                 _ => continue,
             };
             let balance = self.shared.params.get(balance_id) as f32;
@@ -344,18 +347,6 @@ impl SharedState {
         }
 
         self.rebuild_note_names();
-    }
-
-    fn rebuild_note_names(&self) {
-        let mapper = self.engine.mapper.read();
-        let mut names = Vec::with_capacity(mapper.mappings.len());
-        for (&note, name) in &mapper.mappings {
-            names.push((note, name.clone()));
-        }
-        drop(mapper);
-        names.sort_by_key(|(note, _)| *note);
-        *self.note_names.lock() = names;
-        self.note_names_changed();
     }
 
     fn restore_midimap(&self, path: String) {
@@ -666,7 +657,7 @@ unsafe extern "C-unwind" fn ext_audio_ports_count(
     if is_input {
         0
     } else {
-        (MAX_CHANNELS / 2) as u32
+        OUTPUT_PORT_COUNT as u32
     }
 }
 
@@ -676,13 +667,13 @@ unsafe extern "C-unwind" fn ext_audio_ports_get(
     is_input: bool,
     info: *mut clap_audio_port_info,
 ) -> bool {
-    if is_input || index >= (MAX_CHANNELS / 2) as u32 || info.is_null() {
+    if is_input || index >= OUTPUT_PORT_COUNT as u32 || info.is_null() {
         return false;
     }
     let info = unsafe { &mut *info };
     info.id = index;
     info.flags = CLAP_AUDIO_PORT_IS_MAIN;
-    info.channel_count = 2;
+    info.channel_count = output_channel_range(index as usize).1 as u32;
     info.in_place_pair = u32::MAX;
     let name = match index {
         0 => "Kick",
@@ -693,6 +684,9 @@ unsafe extern "C-unwind" fn ext_audio_ports_get(
         5 => "Crash",
         6 => "China/Splash",
         7 => "Ambience",
+        8 => "Overhead",
+        9 => "Kick Trigger",
+        10 => "Snare Trigger",
         _ => "Out",
     };
     copy_str_to_array(name, &mut info.name);
