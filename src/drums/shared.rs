@@ -144,6 +144,18 @@ impl SharedState {
         }
     }
 
+    pub fn rebuild_note_names(&self) {
+        let mapper = self.engine.mapper.read();
+        let mut names = Vec::with_capacity(mapper.mappings.len());
+        for (&note, name) in &mapper.mappings {
+            names.push((note, name.clone()));
+        }
+        drop(mapper);
+        names.sort_by_key(|(note, _)| *note);
+        *self.note_names.lock() = names;
+        self.note_names_changed();
+    }
+
     pub fn note_names_changed(&self) {
         let host = self.host.load(Ordering::Acquire);
         if host.is_null() {
@@ -185,5 +197,40 @@ impl SharedState {
 
     pub fn set_host(&self, host: *const clap_host) {
         self.host.store(host.cast_mut(), Ordering::Release);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SharedState;
+
+    #[test]
+    fn rebuilding_note_names_replaces_and_sorts_the_cached_map() {
+        let shared = SharedState::default();
+        shared.engine.mapper.write().mappings = std::collections::HashMap::from([
+            (38, "Crocell snare".to_string()),
+            (36, "Crocell kick".to_string()),
+        ]);
+        shared.rebuild_note_names();
+        assert_eq!(
+            *shared.note_names.lock(),
+            vec![
+                (36, "Crocell kick".to_string()),
+                (38, "Crocell snare".to_string()),
+            ]
+        );
+
+        shared.engine.mapper.write().mappings = std::collections::HashMap::from([
+            (42, "Aasimonster hihat".to_string()),
+            (35, "Aasimonster kick".to_string()),
+        ]);
+        shared.rebuild_note_names();
+        assert_eq!(
+            *shared.note_names.lock(),
+            vec![
+                (35, "Aasimonster kick".to_string()),
+                (42, "Aasimonster hihat".to_string()),
+            ]
+        );
     }
 }
