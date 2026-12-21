@@ -1,54 +1,14 @@
 [package]
 name = "maolan-plugins"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 description = "Audio plugins for the Maolan ecosystem"
-license = "BSD-2-Clause"
 readme = "README.md"
-repository = "https://github.com/maolan/plugins"
 homepage = "https://maolan.rs"
-keywords = ["audio", "plugin", "clap"]
+repository = "https://github.com/maolan/plugins"
+license = "BSD-2-Clause"
+keywords = ["audio", "clap", "plugin"]
 categories = ["multimedia::audio"]
-
-[profile.dev]
-opt-level = 3
-debug = true
-
-[dependencies]
-maolan-clap = "0.5.1"
-libc = "0.2"
-base64 = "0.23.1"
-dirs = "7.0.0"
-oxideav-core = "0.1.43"
-oxideav-basic = "0.0.12"
-oxideav-flac = "0.0.13"
-pitch-detection = "0.3.0"
-symphonia = { version = "0.6.1", features = ["aac", "alac", "flac", "isomp4", "mp3", "ogg", "vorbis", "wav"] }
-maolan-baseview = { version = "0.1.2", features = ["canvas"] }
-maolan-editor = { version = "0.1.6", default-features = false, features = ["embedded"] }
-maolan-widgets = "0.1.8"
-parking_lot = "0.13.0"
-portable-atomic = { version = "1.15.0", features = ["float"] }
-quick-xml = { version = "0.42.0", features = ["serialize"] }
-rand = "0.10.4"
-raw-window-handle = "0.6"
-rayon = "1.12.0"
-rustfft = "6.4.1"
-fearless_simd = "1.2"
-fearless_simd_macros = "0.1"
-rfd = "0.18.0"
-serde = { version = "1.0.229", features = ["derive"] }
-serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
-sha2 = "0.11.1"
-thiserror = "2.0.21"
-ureq = { version = "3.5.2", features = ["json"] }
-urlencoding = "2.1.3"
-tracing = "0.1.44"
-zip = { version = "9.8.0", default-features = false, features = ["deflate"] }
-libloading = "0.9.1"
-
-[lib]
-crate-type = ["cdylib", "rlib"]
 
 [package.metadata.deb]
 name = "maolan-plugins"
@@ -63,12 +23,6 @@ assets = [
   ["LICENSE", "usr/share/doc/maolan-plugins/", "644"],
 ]
 
-[package.metadata.generate-rpm.requires]
-libX11 = "*"
-libxcb = "*"
-libxkbcommon = "*"
-libxkbcommon-x11 = "*"
-
 [package.metadata.generate-rpm]
 name = "maolan-plugins"
 summary = "Maolan CLAP audio plugins"
@@ -79,3 +33,49 @@ assets = [
   { source = "README.md", dest = "/usr/share/doc/maolan-plugins/README.md", mode = "644" },
   { source = "LICENSE", dest = "/usr/share/doc/maolan-plugins/LICENSE", mode = "644" },
 ]
+
+[package.metadata.generate-rpm.requires]
+libX11 = "*"
+libxcb = "*"
+libxkbcommon = "*"
+libxkbcommon-x11 = "*"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+base64 = "0.23.1"
+dirs = "7.0.0"
+fearless_simd = "1.2"
+fearless_simd_macros = "0.1"
+libc = "0.2"
+libloading = "0.9.1"
+maolan-baseview = { version = "0.1.2", features = ["canvas"] }
+maolan-clap = "0.5.1"
+maolan-editor = { version = "0.1.6", default-features = false, features = ["embedded"] }
+maolan-widgets = "0.1.8"
+oxideav-basic = "0.0.12"
+oxideav-core = "0.1.43"
+oxideav-flac = "0.0.13"
+parking_lot = "0.13.0"
+pitch-detection = "0.3.0"
+portable-atomic = { version = "1.15.0", features = ["float"] }
+quick-xml = { version = "0.42.0", features = ["serialize"] }
+rand = "0.10.4"
+raw-window-handle = "0.6"
+rayon = "1.12.0"
+rfd = "0.18.0"
+rustfft = "6.4.1"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
+sha2 = "0.11.1"
+symphonia = { version = "0.6.1", features = ["aac", "alac", "flac", "isomp4", "mp3", "ogg", "vorbis", "wav"] }
+thiserror = "2.0.21"
+tracing = "0.1.44"
+ureq = { version = "3.5.2", features = ["json"] }
+urlencoding = "2.1.3"
+zip = { version = "9.8.0", default-features = false, features = ["deflate"] }
+
+[profile.dev]
+opt-level = 3
+debug = true
