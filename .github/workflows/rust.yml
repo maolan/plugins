@@ -87,6 +87,66 @@ jobs:
       - name: Run tests
         run: cargo test --all-targets
 
+  lint-and-test-freebsd:
+    if: ${{ !inputs.release_build }}
+    runs-on: ubuntu-latest
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.ci-cache/cargo
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-cache/target
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: .ci-cache
+          key: freebsd-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: freebsd-cargo-
+
+      - name: Test in FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          mem: 8192
+          envs: CARGO_HOME CARGO_TARGET_DIR CARGO_TERM_COLOR
+          sync: rsync
+          copyback: true
+          cache-after-prepare: true
+          prepare: |
+            pkg install -y rust pkgconf fontconfig freetype2 libX11 libXcursor libXi libxcb libxkbcommon libXrandr
+          run: |
+            cargo clippy --all-targets -- -D warnings
+            cargo test --all-targets
+
+  lint-and-test-openbsd:
+    if: ${{ !inputs.release_build }}
+    runs-on: ubuntu-latest
+    env:
+      CARGO_HOME: ${{ github.workspace }}/.ci-cache/cargo
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-cache/target
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: .ci-cache
+          key: openbsd-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: openbsd-cargo-
+
+      - name: Test in OpenBSD
+        uses: vmactions/openbsd-vm@v1
+        with:
+          mem: 8192
+          envs: CARGO_HOME CARGO_TARGET_DIR CARGO_TERM_COLOR
+          sync: rsync
+          copyback: true
+          cache-after-prepare: true
+          prepare: |
+            pkg_add -I rust rust-clippy pkgconf libxkbcommon
+          run: |
+            cargo clippy --all-targets -- -D warnings
+            cargo test --all-targets
+
   build-release:
     if: ${{ inputs.release_build }}
     runs-on: ubuntu-latest
@@ -249,6 +309,157 @@ jobs:
           name: ${{ env.ASSET_BASENAME }}
           path: dist/
 
+  build-release-freebsd:
+    if: ${{ inputs.release_build }}
+    runs-on: ubuntu-latest
+    env:
+      ASSET_BASENAME: maolan-plugins-${{ inputs.release_tag }}-freebsd-x86_64
+      CARGO_HOME: ${{ github.workspace }}/.ci-cache/cargo
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-cache/target
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: .ci-cache
+          key: freebsd-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: freebsd-cargo-
+
+      - name: Build and package in FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          mem: 8192
+          envs: ASSET_BASENAME CARGO_HOME CARGO_TARGET_DIR CARGO_TERM_COLOR
+          sync: rsync
+          copyback: true
+          cache-after-prepare: true
+          prepare: |
+            pkg install -y rust pkgconf fontconfig freetype2 libX11 libXcursor libXi libxcb libxkbcommon libXrandr
+          run: |
+            cargo build --release
+            version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
+            package_root="$PWD/.release-package/root"
+            mkdir -p dist ".release-package/${ASSET_BASENAME}" \
+              "$package_root/usr/local/lib/clap" \
+              "$package_root/usr/local/share/doc/maolan-plugins"
+            cp "${CARGO_TARGET_DIR}/release/libmaolan_plugins.so" ".release-package/${ASSET_BASENAME}/libmaolan_plugins.so"
+            cp README.md LICENSE ".release-package/${ASSET_BASENAME}/"
+            tar -C .release-package -czf "dist/${ASSET_BASENAME}.tar.gz" "${ASSET_BASENAME}"
+            install -m 755 "${CARGO_TARGET_DIR}/release/libmaolan_plugins.so" "$package_root/usr/local/lib/clap/Maolan.clap"
+            install -m 644 README.md LICENSE "$package_root/usr/local/share/doc/maolan-plugins/"
+            cat > .release-package/manifest <<EOF
+            name: maolan-plugins
+            version: "${version}"
+            origin: audio/maolan-plugins
+            comment: Maolan CLAP audio plugins
+            desc: A collection of CLAP audio plugins for the Maolan ecosystem.
+            maintainer: Maolan Team <studio@maolan.rs>
+            www: https://maolan.rs
+            prefix: /usr/local
+            deps:
+              fontconfig:
+                origin: x11-fonts/fontconfig
+                version: "$(pkg query '%v' fontconfig)"
+              freetype2:
+                origin: print/freetype2
+                version: "$(pkg query '%v' freetype2)"
+              libX11:
+                origin: x11/libX11
+                version: "$(pkg query '%v' libX11)"
+              libXcursor:
+                origin: x11/libXcursor
+                version: "$(pkg query '%v' libXcursor)"
+              libXi:
+                origin: x11/libXi
+                version: "$(pkg query '%v' libXi)"
+              libxcb:
+                origin: x11/libxcb
+                version: "$(pkg query '%v' libxcb)"
+              libxkbcommon:
+                origin: x11/libxkbcommon
+                version: "$(pkg query '%v' libxkbcommon)"
+              libXrandr:
+                origin: x11/libXrandr
+                version: "$(pkg query '%v' libXrandr)"
+            EOF
+            pkg create -o dist -M .release-package/manifest -r "$package_root"
+
+      - name: Upload FreeBSD artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ASSET_BASENAME }}
+          path: dist/
+
+  build-release-openbsd:
+    if: ${{ inputs.release_build }}
+    runs-on: ubuntu-latest
+    env:
+      ASSET_BASENAME: maolan-plugins-${{ inputs.release_tag }}-openbsd-x86_64
+      CARGO_HOME: ${{ github.workspace }}/.ci-cache/cargo
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-cache/target
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: actions/cache@v4
+        with:
+          path: .ci-cache
+          key: openbsd-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: openbsd-cargo-
+
+      - name: Build and package in OpenBSD
+        uses: vmactions/openbsd-vm@v1
+        with:
+          mem: 8192
+          envs: ASSET_BASENAME CARGO_HOME CARGO_TARGET_DIR CARGO_TERM_COLOR
+          sync: rsync
+          copyback: true
+          cache-after-prepare: true
+          prepare: |
+            pkg_add -I rust pkgconf libxkbcommon
+          run: |
+            cargo build --release
+            version=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml | head -n 1)
+            package_root="$PWD/.release-package/root"
+            mkdir -p dist ".release-package/${ASSET_BASENAME}" \
+              "$package_root/usr/local/lib/clap" \
+              "$package_root/usr/local/share/doc/maolan-plugins"
+            cp "${CARGO_TARGET_DIR}/release/libmaolan_plugins.so" ".release-package/${ASSET_BASENAME}/libmaolan_plugins.so"
+            cp README.md LICENSE ".release-package/${ASSET_BASENAME}/"
+            tar -C .release-package -czf "dist/${ASSET_BASENAME}.tar.gz" "${ASSET_BASENAME}"
+            install -m 755 "${CARGO_TARGET_DIR}/release/libmaolan_plugins.so" "$package_root/usr/local/lib/clap/Maolan.clap"
+            install -m 644 README.md LICENSE "$package_root/usr/local/share/doc/maolan-plugins/"
+            cat > .release-package/DESCR <<'EOF'
+            A collection of CLAP audio plugins for the Maolan ecosystem.
+            EOF
+            cat > .release-package/PLIST <<'EOF'
+            @cwd /usr/local
+            @lib lib/clap/Maolan.clap
+            share/doc/maolan-plugins/README.md
+            share/doc/maolan-plugins/LICENSE
+            EOF
+            xkbcommon_package=$(pkg_info -q libxkbcommon | head -n 1)
+            pkg_create \
+              -A amd64 \
+              -B "$package_root" \
+              -D COMMENT="Maolan CLAP audio plugins" \
+              -D FULLPKGPATH="audio/maolan-plugins" \
+              -D PORTSDIR="/usr/ports" \
+              -D HOMEPAGE="https://maolan.rs" \
+              -D MAINTAINER="Maolan Team <studio@maolan.rs>" \
+              -d .release-package/DESCR \
+              -f .release-package/PLIST \
+              -P "x11/libxkbcommon:libxkbcommon-*:${xkbcommon_package}" \
+              -p /usr/local \
+              "dist/maolan-plugins-${version}.tgz"
+
+      - name: Upload OpenBSD artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ASSET_BASENAME }}
+          path: dist/
+
   publish-release-assets:
     if: ${{ inputs.release_build }}
     runs-on: ubuntu-latest
@@ -256,6 +467,8 @@ jobs:
       - build-release
       - build-release-macos
       - build-release-windows
+      - build-release-freebsd
+      - build-release-openbsd
     steps:
       - uses: actions/checkout@v6
 
@@ -271,7 +484,7 @@ jobs:
           TAG_NAME: ${{ inputs.release_tag }}
           REPOSITORY: ${{ github.repository }}
         run: |
-          mapfile -t artifacts < <(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.rpm' -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' \) | sort)
+          mapfile -t artifacts < <(find dist -maxdepth 1 -type f \( -name '*.tar.gz' -o -name '*.zip' -o -name '*.deb' -o -name '*.rpm' -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' -o -name '*.pkg' -o -name '*.tgz' \) | sort)
 
           if [ "${#artifacts[@]}" -eq 0 ]; then
             echo "No release artifacts found in dist/"
