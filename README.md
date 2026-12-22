@@ -18,7 +18,7 @@ The build produces a single library containing all plugins. Install it as
 `Maolan.clap` in a directory scanned by your CLAP host, for example:
 
 ```bash
-# Linux / FreeBSD, per-user
+# Linux / FreeBSD / OpenBSD, per-user
 cp target/release/libmaolan_plugins.so ~/.clap/Maolan.clap
 ```
 
@@ -28,7 +28,7 @@ and belongs in `%COMMONPROGRAMFILES%\CLAP`.
 
 ## Platform Support
 
-Linux, FreeBSD, macOS, and Windows are supported.
+Linux, FreeBSD, OpenBSD, macOS, and Windows are supported.
 
 ---
 

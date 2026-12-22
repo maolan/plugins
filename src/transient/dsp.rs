@@ -344,15 +344,20 @@ impl MultibandTransient {
         for sample in buffer {
             let (band_left, _) = self.splitters.split(*sample, 0.0, band_count);
             let mut output = 0.0;
-            for band in 0..band_count {
-                let gain_db = self.bands[band].process(
-                    band_left[band].abs(),
-                    params.bands[band],
+            for ((band_sample, band), band_params) in band_left
+                .iter()
+                .zip(self.bands.iter_mut())
+                .zip(params.bands.iter())
+                .take(band_count)
+            {
+                let gain_db = band.process(
+                    band_sample.abs(),
+                    *band_params,
                     params.master_range_db,
                     params.master_sensitivity,
                     coefficients,
                 );
-                output += band_left[band] * db_to_gain(gain_db);
+                output += band_sample * db_to_gain(gain_db);
             }
             *sample = output * output_gain;
         }

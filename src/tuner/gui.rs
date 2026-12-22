@@ -7,7 +7,7 @@ use std::{
 use maolan_clap::ffi::CLAP_WINDOW_API_COCOA;
 #[cfg(target_os = "windows")]
 use maolan_clap::ffi::CLAP_WINDOW_API_WIN32;
-#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
 use maolan_clap::ffi::CLAP_WINDOW_API_X11;
 
 use maolan_baseview::iced::{
@@ -20,7 +20,8 @@ use maolan_widgets::horizontal_slider::horizontal_slider;
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "freebsd"
+    target_os = "freebsd",
+    target_os = "openbsd"
 ))]
 use raw_window_handle::RawWindowHandle;
 use raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
@@ -36,7 +37,7 @@ pub fn preferred_api() -> &'static CStr {
     {
         CLAP_WINDOW_API_WIN32
     }
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
     {
         CLAP_WINDOW_API_X11
     }
@@ -51,7 +52,7 @@ pub fn is_api_supported(api: &CStr, _is_floating: bool) -> bool {
 }
 
 pub enum ParentWindowHandle {
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
     X11(usize),
     #[cfg(target_os = "macos")]
     Cocoa(*mut std::ffi::c_void),
@@ -62,7 +63,7 @@ pub enum ParentWindowHandle {
 impl HasWindowHandle for ParentWindowHandle {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
         match self {
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
             ParentWindowHandle::X11(window) => {
                 let handle = raw_window_handle::XlibWindowHandle::new(*window as _);
                 Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Xlib(handle)) })
@@ -221,7 +222,8 @@ impl crate::common::gui_bridge::GuiApp<super::plugin::SharedState> for App {
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "openbsd"
     ))]
     fn parent_from_window(
         window: &maolan_clap::ffi::clap_window,
@@ -242,7 +244,8 @@ pub type GuiBridge = crate::common::gui_bridge::GuiBridge<super::plugin::SharedS
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "freebsd"
+    target_os = "freebsd",
+    target_os = "openbsd"
 ))]
 pub fn parent_from_window(
     window: &maolan_clap::ffi::clap_window,
@@ -250,13 +253,13 @@ pub fn parent_from_window(
 ) -> Option<ParentWindowHandle> {
     use maolan_clap::ffi::{CLAP_WINDOW_API_COCOA, CLAP_WINDOW_API_WIN32, CLAP_WINDOW_API_X11};
     if api == CLAP_WINDOW_API_X11 {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
         {
             Some(ParentWindowHandle::X11(unsafe {
                 window.clap_window__.x11 as usize
             }))
         }
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")))]
         {
             None
         }
