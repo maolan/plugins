@@ -480,7 +480,8 @@ pub trait GuiHooks<S: SharedBase>: Default + Sized + 'static {
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "openbsd"
     ))]
     fn parent_from_window(window: &clap_window, api: &CStr) -> Option<Self::Parent>;
 
@@ -490,7 +491,8 @@ pub trait GuiHooks<S: SharedBase>: Default + Sized + 'static {
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "openbsd"
     ))]
     fn set_parent(&mut self, shared: Arc<S>, parent: Self::Parent) -> bool;
     fn show(&mut self) -> bool;
@@ -1517,7 +1519,8 @@ pub unsafe extern "C-unwind" fn ext_gui_set_size(
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "freebsd"
+    target_os = "freebsd",
+    target_os = "openbsd"
 ))]
 /// CLAP vtable callback; called by the host with a valid `plugin` pointer
 /// obtained from this plugin's entry points.

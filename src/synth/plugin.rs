@@ -3601,7 +3601,8 @@ unsafe extern "C-unwind" fn ext_gui_set_size(
     target_os = "windows",
     target_os = "macos",
     target_os = "linux",
-    target_os = "freebsd"
+    target_os = "freebsd",
+    target_os = "openbsd"
 ))]
 #[allow(clippy::needless_bool)]
 unsafe extern "C-unwind" fn ext_gui_set_parent(
@@ -3616,11 +3617,11 @@ unsafe extern "C-unwind" fn ext_gui_set_parent(
     let api = unsafe { CStr::from_ptr(window.api) };
 
     let parent = if api == CLAP_WINDOW_API_X11 {
-        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
         {
             crate::synth::gui::ParentWindowHandle::X11(unsafe { window.clap_window__.x11 as usize })
         }
-        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")))]
         {
             return false;
         }
@@ -3859,18 +3860,19 @@ impl crate::common::clap_harness::GuiHooks<SharedState> for GuiBridge {
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "openbsd"
     ))]
     fn parent_from_window(window: &clap_window, api: &CStr) -> Option<Self::Parent> {
         use maolan_clap::ffi::{CLAP_WINDOW_API_COCOA, CLAP_WINDOW_API_WIN32, CLAP_WINDOW_API_X11};
         if api == CLAP_WINDOW_API_X11 {
-            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
             {
                 Some(crate::synth::gui::ParentWindowHandle::X11(unsafe {
                     window.clap_window__.x11 as usize
                 }))
             }
-            #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+            #[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd")))]
             {
                 None
             }
@@ -3913,7 +3915,8 @@ impl crate::common::clap_harness::GuiHooks<SharedState> for GuiBridge {
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "openbsd"
     ))]
     fn set_parent(&mut self, shared: Arc<SharedState>, parent: Self::Parent) -> bool {
         GuiBridge::set_parent(self, shared, parent)

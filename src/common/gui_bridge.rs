@@ -64,7 +64,8 @@ pub trait GuiApp<S>: Sized + 'static {
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "openbsd"
     ))]
     fn parent_from_window(
         window: &maolan_clap::ffi::clap_window,
@@ -219,7 +220,8 @@ impl<S: SharedBase + Send + Sync, A: GuiApp<S>> GuiHooks<S> for GuiBridge<S, A> 
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "openbsd"
     ))]
     fn parent_from_window(
         window: &maolan_clap::ffi::clap_window,
@@ -240,7 +242,8 @@ impl<S: SharedBase + Send + Sync, A: GuiApp<S>> GuiHooks<S> for GuiBridge<S, A> 
         target_os = "windows",
         target_os = "macos",
         target_os = "linux",
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "openbsd"
     ))]
     fn set_parent(&mut self, shared: Arc<S>, parent: Self::Parent) -> bool {
         GuiBridge::set_parent(self, shared, parent)
