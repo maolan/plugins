@@ -13,6 +13,7 @@ pub mod fx;
 pub mod gain_pan;
 pub mod gui_bridge;
 pub mod halfband;
+pub mod impulse_response;
 pub mod json_state;
 pub mod lfo;
 pub mod lfo_assignment;

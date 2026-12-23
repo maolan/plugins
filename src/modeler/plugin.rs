@@ -24,20 +24,21 @@ use crate::common::resource_directory::{
 };
 use crate::common::{apply_param_events, emit_pending_param_events_to_host};
 use crate::common::{bus, fft};
-use crate::modeler::{
-    dsp::{
-        core::disable_denormals,
-        filters::OnePoleHighPass,
-        ir::ImpulseResponse,
-        nam::{ModelMetadata, NamModel, ResamplingNamModel},
-        noise_gate::{NoiseGateGain, NoiseGateTrigger, TriggerParams},
-        tone_stack::ToneStack,
+use crate::{
+    common::impulse_response::ImpulseResponse,
+    modeler::{
+        dsp::{
+            core::disable_denormals,
+            filters::OnePoleHighPass,
+            nam::{ModelMetadata, NamModel, ResamplingNamModel},
+            noise_gate::{NoiseGateGain, NoiseGateTrigger, TriggerParams},
+            tone_stack::ToneStack,
+        },
+        gui::GuiBridge,
+        params::{PARAMS, ParamId, sanitize_param_value},
+        state::{AssetPaths, PluginState},
+        tone3000::{self, AssetKind},
     },
-    gui::GuiBridge,
-    params::{PARAMS, ParamId, sanitize_param_value},
-    state::AssetPaths,
-    state::PluginState,
-    tone3000::{self, AssetKind},
 };
 
 use crate::common::clap_harness::{

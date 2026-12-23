@@ -1,4 +1,3 @@
-use crate::modeler::dsp::core::Buffer;
 use std::fs::File;
 use std::path::Path;
 use symphonia::core::codecs::audio::{AudioDecoderOptions, CODEC_ID_NULL_AUDIO};
@@ -8,13 +7,16 @@ use symphonia::core::formats::probe::Hint;
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
+pub const MAX_IR_SAMPLES: usize = 8192;
+
 #[derive(Debug, Clone, Default)]
 pub struct ImpulseResponse {
     raw_samples: Vec<f32>,
     raw_sample_rate: f32,
     target_sample_rate: f32,
     weights: Vec<f32>,
-    buffer: Option<Buffer>,
+    history: Vec<f32>,
+    position: usize,
 }
 
 impl ImpulseResponse {
@@ -103,12 +105,24 @@ impl ImpulseResponse {
             mono.push(avg);
         }
 
+        Self::from_samples(mono, source_sr, target_sample_rate)
+    }
+
+    pub fn from_samples(
+        samples: Vec<f32>,
+        source_sample_rate: f32,
+        target_sample_rate: f32,
+    ) -> Result<Self, String> {
+        if samples.is_empty() {
+            return Err("IR file contains no samples".to_string());
+        }
         let mut ir = Self {
-            raw_samples: mono,
-            raw_sample_rate: source_sr,
+            raw_samples: samples,
+            raw_sample_rate: source_sample_rate,
             target_sample_rate,
             weights: Vec::new(),
-            buffer: None,
+            history: Vec::new(),
+            position: 0,
         };
         ir.rebuild_weights();
         ir.reset();
@@ -137,7 +151,7 @@ impl ImpulseResponse {
             }
         };
 
-        let ir_length = resampled.len().min(8192);
+        let ir_length = resampled.len().min(MAX_IR_SAMPLES);
         let gain = 10.0_f32.powf(-18.0 * 0.05) * 48_000.0 / self.target_sample_rate.max(1.0);
         self.weights.resize(ir_length, 0.0);
         crate::simd::copy_scaled_inplace(
@@ -145,29 +159,30 @@ impl ImpulseResponse {
             &resampled[..ir_length],
             gain,
         );
-        // Buffer::history_slice returns samples oldest to newest, while
-        // convolution needs the newest sample paired with the first IR tap.
+        // The history buffer is read oldest to newest, while convolution
+        // pairs the newest input sample with the first IR tap.
         self.weights[..ir_length].reverse();
     }
 
     pub fn reset(&mut self) {
-        self.buffer = if self.weights.is_empty() {
-            None
-        } else {
-            Some(Buffer::new(self.weights.len()))
-        };
+        self.history.fill(0.0);
+        self.position = 0;
     }
 
     pub fn process_block(&mut self, block: &mut [f32]) {
-        let Some(buffer) = self.buffer.as_mut() else {
+        if self.weights.is_empty() {
             return;
-        };
-        buffer.update_buffers(block);
-        for (i, out) in block.iter_mut().enumerate() {
-            let history = buffer.history_slice(i);
-            *out = crate::simd::dot_product(&self.weights, history);
         }
-        buffer.advance(block.len());
+        self.history.resize(self.weights.len(), 0.0);
+        for out in block {
+            let input = *out;
+            self.history[self.position] = input;
+            let oldest = (self.position + 1) % self.weights.len();
+            let split = self.weights.len() - oldest;
+            *out = crate::simd::dot_product(&self.weights[..split], &self.history[oldest..])
+                + crate::simd::dot_product(&self.weights[split..], &self.history[..oldest]);
+            self.position = oldest;
+        }
     }
 }
 

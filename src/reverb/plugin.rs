@@ -16,12 +16,13 @@ use maolan_clap::{
     process::Process,
 };
 
+use crate::common::impulse_response::ImpulseResponse;
 use crate::common::{SharedStateExt, emit_pending_param_events_to_host};
 use crate::common::{bus, fft};
 use crate::reverb::{
     dsp::Reverb,
     gui::GuiBridge,
-    params::{COLORS, MODES, PARAMS, ParamId, sanitize_param_value, value_text},
+    params::{COLORS, ENGINES, MODES, PARAMS, ParamId, sanitize_param_value, value_text},
     state::PluginState,
 };
 
@@ -37,7 +38,7 @@ const PLUGIN_NAME: &[u8] = b"Maolan Reverb\0";
 const PLUGIN_VENDOR: &[u8] = b"Maolan\0";
 const PLUGIN_URL: &[u8] = b"\0";
 const PLUGIN_VERSION: &[u8] = concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes();
-const PLUGIN_DESCRIPTION: &[u8] = b"Modulated feedback-delay reverb with 22 modes\0";
+const PLUGIN_DESCRIPTION: &[u8] = b"Algorithmic and impulse-response reverb\0";
 const FEATURE_AUDIO_EFFECT: *const c_char = CLAP_PLUGIN_FEATURE_AUDIO_EFFECT.as_ptr();
 const FEATURE_MONO: *const c_char = CLAP_PLUGIN_FEATURE_MONO.as_ptr();
 const FEATURE_STEREO: *const c_char = CLAP_PLUGIN_FEATURE_STEREO.as_ptr();
@@ -66,6 +67,10 @@ pub struct SharedState {
     core: ParamSharedState<ParamId>,
     pub params_version: std::sync::atomic::AtomicU64,
     pub channels: std::sync::atomic::AtomicU32,
+    pub ir_path: parking_lot::RwLock<String>,
+    pub last_error: parking_lot::RwLock<Option<String>>,
+    pending_ir: std::sync::atomic::AtomicPtr<ImpulseResponse>,
+    clear_ir_pending: std::sync::atomic::AtomicBool,
 }
 
 impl Default for SharedState {
@@ -74,6 +79,10 @@ impl Default for SharedState {
             core: ParamSharedState::default(),
             params_version: std::sync::atomic::AtomicU64::new(0),
             channels: std::sync::atomic::AtomicU32::new(1),
+            ir_path: parking_lot::RwLock::new(String::new()),
+            last_error: parking_lot::RwLock::new(None),
+            pending_ir: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+            clear_ir_pending: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -188,6 +197,55 @@ impl SharedState {
         let channels = channel_count_from_value(self.params.get(ParamId::Channels));
         self.channels.store(channels, Ordering::Release);
     }
+
+    fn replace_pending_ir(&self, ir: Option<ImpulseResponse>) {
+        let next = ir.map(Box::new).map_or(std::ptr::null_mut(), Box::into_raw);
+        let old = self.pending_ir.swap(next, Ordering::AcqRel);
+        if !old.is_null() {
+            unsafe { drop(Box::from_raw(old)) };
+        }
+    }
+
+    fn take_ir_update(&self) -> Option<Option<ImpulseResponse>> {
+        let ptr = self.pending_ir.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if ptr.is_null() {
+            self.clear_ir_pending
+                .swap(false, Ordering::AcqRel)
+                .then_some(None)
+        } else {
+            self.clear_ir_pending.store(false, Ordering::Release);
+            Some(Some(*unsafe { Box::from_raw(ptr) }))
+        }
+    }
+
+    pub fn load_ir(&self, path: String, notify_dirty: bool) -> bool {
+        match ImpulseResponse::from_wav(&path, self.sample_rate() as f32) {
+            Ok(ir) => {
+                self.replace_pending_ir(Some(ir));
+                self.clear_ir_pending.store(false, Ordering::Release);
+                *self.ir_path.write() = path;
+                *self.last_error.write() = None;
+                if notify_dirty {
+                    self.mark_dirty();
+                }
+                true
+            }
+            Err(err) => {
+                *self.last_error.write() = Some(format!("Failed to load IR '{path}': {err}"));
+                false
+            }
+        }
+    }
+
+    pub fn clear_ir(&self, notify_dirty: bool) {
+        self.replace_pending_ir(None);
+        self.clear_ir_pending.store(true, Ordering::Release);
+        *self.ir_path.write() = String::new();
+        *self.last_error.write() = None;
+        if notify_dirty {
+            self.mark_dirty();
+        }
+    }
 }
 
 impl crate::common::preset::PresetProvider for SharedState {
@@ -195,24 +253,30 @@ impl crate::common::preset::PresetProvider for SharedState {
     const FORMAT: &'static str = "maolan-reverb-preset";
 
     fn save_preset(&self, path: &std::path::Path) -> Result<(), String> {
-        let state = crate::common::preset::collect_params(&self.params);
+        let state = PluginState::from_runtime(&self.params, self.ir_path.read().clone());
         crate::common::preset::write_envelope(path, Self::FORMAT, None, &state)
     }
 
     fn load_preset(&self, path: &std::path::Path) -> Result<(), String> {
-        let mut envelope = crate::common::preset::read_envelope::<
-            std::collections::BTreeMap<String, f64>,
-        >(path, Self::FORMAT)?;
-        migrate_old_state(&mut envelope.state);
+        let mut envelope = crate::common::preset::read_envelope::<PluginState>(path, Self::FORMAT)?;
+        migrate_old_state(&mut envelope.state.params);
         let locked = self.params.get(ParamId::MixLock);
         let mix = self.params.get(ParamId::DryWet);
-        envelope.state.insert("Mix Lock".into(), locked);
+        envelope.state.params.insert("Mix Lock".into(), locked);
         if locked >= 0.5 {
-            envelope.state.insert("Dry/Wet".into(), mix);
+            envelope.state.params.insert("Dry/Wet".into(), mix);
         }
         for def in PARAMS {
-            let value = envelope.state.get(def.name).copied().unwrap_or(def.default);
-            self.set_param_outbound_only(def.id, finite_param(def.id, value));
+            if let Some(value) = envelope.state.params.get_mut(def.name) {
+                *value = finite_param(def.id, *value);
+            }
+        }
+        let ir_path = envelope.state.apply(&self.params);
+        self.bump_params_version();
+        if ir_path.is_empty() {
+            self.clear_ir(false);
+        } else {
+            self.load_ir(ir_path, false);
         }
         self.sync_channels_from_params();
         self.request_audio_ports_rescan();
@@ -303,6 +367,9 @@ impl AudioProcessor {
         if params_version != self.last_params_version {
             self.apply_params(shared);
         }
+        if let Some(update) = shared.take_ir_update() {
+            self.dsp.set_ir(update);
+        }
 
         let frames = process.frames_count() as usize;
         if self.temp_left.len() < frames {
@@ -380,6 +447,7 @@ fn parse_param_text(id: ParamId, text: &str) -> Option<f64> {
     let text = text.trim();
     let choices: &[&str] = match id {
         ParamId::Mode => &MODES,
+        ParamId::Engine => &ENGINES,
         ParamId::Color => &COLORS,
         ParamId::MixLock => &["Unlocked", "Locked"],
         ParamId::Channels => &["Mono", "Stereo"],
@@ -498,7 +566,7 @@ impl Processor<SharedState> for AudioProcessor {
 
 impl StateHooks<SharedState> for PluginState {
     fn save(shared: &SharedState) -> Option<Vec<u8>> {
-        PluginState::from_runtime(&shared.params)
+        PluginState::from_runtime(&shared.params, shared.ir_path.read().clone())
             .to_bytes(crate::reverb::state::STATE_HEADER_PREFIX)
             .ok()
     }
@@ -515,8 +583,13 @@ impl StateHooks<SharedState> for PluginState {
                 *value = finite_param(def.id, *value);
             }
         }
-        state.apply(&shared.params);
+        let ir_path = state.apply(&shared.params);
         shared.bump_params_version();
+        if ir_path.is_empty() {
+            shared.clear_ir(false);
+        } else {
+            shared.load_ir(ir_path, false);
+        }
         shared.sync_channels_from_params();
         shared.request_audio_ports_rescan();
         true
@@ -591,6 +664,9 @@ unsafe extern "C-unwind" fn tail_get(plugin: *const clap_plugin) -> u32 {
         crate::common::clap_harness::instance::<SharedState, AudioProcessor, GuiBridge, ()>(plugin)
     };
     let shared = &instance.shared;
+    if shared.params.get(ParamId::Engine) >= 0.5 {
+        return crate::common::impulse_response::MAX_IR_SAMPLES as u32;
+    }
     let decay = finite_param(ParamId::Decay, shared.params.get(ParamId::Decay));
     let bass = finite_param(ParamId::BassMult, shared.params.get(ParamId::BassMult)).max(1.0);
     let seconds = if shared.params.get(ParamId::Mode) == 14.0 {

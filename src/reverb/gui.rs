@@ -3,7 +3,7 @@ use std::{ffi::CStr, sync::Arc};
 use maolan_baseview::iced::{
     Alignment, Element, Length, Task, Theme,
     alignment::{Horizontal, Vertical},
-    widget::{column, container, pick_list, row},
+    widget::{button, column, container, pick_list, row, text},
 };
 #[cfg(target_os = "macos")]
 use maolan_clap::ffi::CLAP_WINDOW_API_COCOA;
@@ -27,7 +27,7 @@ use maolan_widgets::panel::panel;
 use crate::{
     common::preset::{self, PresetProvider, PresetUi},
     reverb::{
-        params::{MODES, PARAMS, ParamId, value_text},
+        params::{ENGINES, MODES, PARAMS, ParamId, value_text},
         plugin::SharedState,
     },
 };
@@ -127,6 +127,8 @@ impl From<ChannelMode> for u32 {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    LoadIr,
+    ClearIr,
     SetParam(ParamId, f32),
     ReleaseParam(ParamId),
     SetChannels(ChannelMode),
@@ -159,6 +161,17 @@ fn init(shared: Arc<SharedState>) -> (State, Task<Message>) {
 
 fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
+        Message::LoadIr => {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Impulse response", &["wav"])
+                .pick_file()
+            {
+                state.shared.load_ir(path.display().to_string(), true);
+            }
+        }
+        Message::ClearIr => {
+            state.shared.clear_ir(true);
+        }
         Message::SetParam(id, value) => {
             let idx = id.as_index();
             if !state.active_gestures[idx] {
@@ -255,6 +268,17 @@ fn view(state: &State) -> Element<'_, Message> {
         })
         .label_position(LabelPosition::Below);
 
+    let engine = state.shared.params.get(ParamId::Engine) as usize;
+    let engine_picker = pick_list(
+        ENGINES.to_vec(),
+        Some(ENGINES[engine.min(ENGINES.len() - 1)]),
+        |name| {
+            Message::Select(
+                ParamId::Engine,
+                ENGINES.iter().position(|&s| s == name).unwrap_or(0),
+            )
+        },
+    );
     let mode = state.shared.params.get(ParamId::Mode) as usize;
     let mode_picker = pick_list(
         MODES.to_vec(),
@@ -266,6 +290,28 @@ fn view(state: &State) -> Element<'_, Message> {
             )
         },
     );
+    let source_controls: Element<'_, Message> = if engine >= 1 {
+        let error = state.shared.last_error.read().clone();
+        let ir_path = state.shared.ir_path.read().clone();
+        let label = error.unwrap_or_else(|| {
+            std::path::Path::new(&ir_path)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|_| !ir_path.is_empty())
+                .unwrap_or("No IR loaded")
+                .to_string()
+        });
+        row![
+            button("Load IR").on_press(Message::LoadIr),
+            button("Clear").on_press(Message::ClearIr),
+            text(label),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center)
+        .into()
+    } else {
+        mode_picker.into()
+    };
     let group = |title: &'static str, ids: &[ParamId]| -> Element<'_, Message> {
         let knobs = row(ids
             .iter()
@@ -298,19 +344,22 @@ fn view(state: &State) -> Element<'_, Message> {
     ]
     .spacing(14)
     .into();
-    let content = column![
+    let mut content = column![
         preset::bar(&state.preset_ui),
         row![
-            mode_picker,
+            engine_picker,
+            source_controls,
             knob(ParamId::DryWet, "Mix", state),
             channels_toggle
         ]
         .spacing(12)
         .align_y(Alignment::Center),
-        controls,
     ]
     .spacing(14)
     .align_x(Alignment::Start);
+    if engine < 1 {
+        content = content.push(controls);
+    }
 
     container(content)
         .padding(24)
