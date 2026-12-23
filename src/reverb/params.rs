@@ -28,6 +28,7 @@ crate::define_params! {
         Mode = 20,
         Color = 21,
         MixLock = 22,
+        Engine = 23,
 
     }
     pub const PARAMS: [ParamDef] = [
@@ -261,6 +262,16 @@ crate::define_params! {
             step: 1.0,
             flags: STEPPED_BOOL | CLAP_PARAM_IS_HIDDEN,
         }
+        {
+            id: ParamId::Engine,
+            name: "Engine",
+            module: "Reverb",
+            min: 0.0,
+            max: 1.0,
+            default: 0.0,
+            step: 1.0,
+            flags: STEPPED_BOOL | CLAP_PARAM_IS_ENUM,
+        }
     ];
 }
 
@@ -290,10 +301,12 @@ pub const MODES: [&str; 20] = [
     "Palace",
 ];
 pub const COLORS: [&str; 1] = ["NOW"];
+pub const ENGINES: [&str; 2] = ["Algorithm", "IR"];
 
 pub fn value_text(id: ParamId, value: f64) -> String {
     match id {
         ParamId::Mode => MODES[(value.round() as usize).min(MODES.len() - 1)].into(),
+        ParamId::Engine => ENGINES[(value.round() as usize).min(ENGINES.len() - 1)].into(),
         ParamId::Color => COLORS[(value.round() as usize).min(COLORS.len() - 1)].into(),
         ParamId::Channels => if value >= 2.0 { "Stereo" } else { "Mono" }.into(),
         ParamId::MixLock => if value >= 0.5 { "Locked" } else { "Unlocked" }.into(),

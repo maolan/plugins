@@ -2,6 +2,7 @@ use super::{
     dsp::Reverb,
     params::{PARAMS, ParamId},
 };
+use crate::common::impulse_response::ImpulseResponse;
 
 fn controls(mode: usize) -> [f64; ParamId::COUNT] {
     let mut values = PARAMS.map(|p| p.default);
@@ -199,4 +200,73 @@ fn nonlin_has_a_bounded_tail() {
             .chain(&right[16_000..])
             .all(|&sample| sample == 0.0)
     );
+}
+
+fn test_ir() -> ImpulseResponse {
+    ImpulseResponse::from_samples(vec![1.0, 0.5, 0.25], 48_000.0, 48_000.0).unwrap()
+}
+
+#[test]
+fn ir_mode_convolves_input_with_shared_impulse_response() {
+    let mut values = controls(0);
+    values[ParamId::Engine.as_index()] = 1.0;
+    let mut dsp = Reverb::new(48_000.0);
+    dsp.set_ir(Some(test_ir()));
+    let mut left = vec![1.0, 0.0, 0.0, 0.0];
+    let mut right = left.clone();
+
+    dsp.render(&mut left, &mut right, &values);
+
+    let gain = 10.0_f32.powf(-18.0 * 0.05);
+    for (actual, expected) in left.iter().zip([1.0, 0.5, 0.25, 0.0]) {
+        assert!((actual - expected * gain).abs() < 1.0e-6);
+    }
+    assert_eq!(left, right);
+}
+
+#[test]
+fn ir_render_is_independent_of_host_block_size() {
+    let mut values = controls(0);
+    values[ParamId::Engine.as_index()] = 1.0;
+    values[ParamId::DryWet.as_index()] = 0.65;
+    let mut whole = Reverb::new(48_000.0);
+    let mut split = Reverb::new(48_000.0);
+    whole.set_ir(Some(test_ir()));
+    split.set_ir(Some(test_ir()));
+    let mut left: Vec<f32> = (0..1024)
+        .map(|i| if i < 32 { (i as f32 * 0.3).sin() } else { 0.0 })
+        .collect();
+    let mut right: Vec<f32> = left.iter().map(|sample| sample * -0.5).collect();
+    let mut split_left = left.clone();
+    let mut split_right = right.clone();
+
+    whole.render(&mut left, &mut right, &values);
+    for (start, end) in [(0, 1), (1, 17), (17, 511), (511, 1024)] {
+        split.render(
+            &mut split_left[start..end],
+            &mut split_right[start..end],
+            &values,
+        );
+    }
+
+    assert_eq!(left, split_left);
+    assert_eq!(right, split_right);
+}
+
+#[test]
+fn reset_clears_ir_history() {
+    let mut values = controls(0);
+    values[ParamId::Engine.as_index()] = 1.0;
+    let mut dsp = Reverb::new(48_000.0);
+    dsp.set_ir(Some(test_ir()));
+    let mut left = vec![1.0, 0.0];
+    let mut right = left.clone();
+    dsp.render(&mut left, &mut right, &values);
+    dsp.reset();
+    left.fill(0.0);
+    right.fill(0.0);
+
+    dsp.render(&mut left, &mut right, &values);
+
+    assert!(left.iter().chain(&right).all(|sample| *sample == 0.0));
 }

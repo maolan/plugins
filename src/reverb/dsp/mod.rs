@@ -9,9 +9,11 @@ use network::{Coefficients, Network};
 use parameters::Controls;
 
 use super::params::{PARAMS, ParamId};
+use crate::common::impulse_response::ImpulseResponse;
 
 pub struct Reverb {
     network: Network,
+    ir: Option<[ImpulseResponse; 2]>,
     sample_rate: f64,
     mix_gains: Option<[f32; 2]>,
 }
@@ -27,6 +29,7 @@ impl Reverb {
         let sample_rate = valid_rate(sample_rate);
         Self {
             network: Network::new(sample_rate as f32),
+            ir: None,
             sample_rate,
             mix_gains: None,
         }
@@ -35,12 +38,29 @@ impl Reverb {
     pub fn set_sample_rate(&mut self, sample_rate: f64) {
         let sample_rate = valid_rate(sample_rate);
         if self.sample_rate != sample_rate {
-            *self = Self::new(sample_rate);
+            self.network = Network::new(sample_rate as f32);
+            self.sample_rate = sample_rate;
+            self.mix_gains = None;
+            if let Some(irs) = &mut self.ir {
+                for ir in irs {
+                    ir.set_sample_rate(sample_rate as f32);
+                }
+            }
         }
+    }
+
+    pub fn set_ir(&mut self, ir: Option<ImpulseResponse>) {
+        self.ir = ir.map(|ir| [ir.clone(), ir]);
+        self.reset();
     }
 
     pub fn reset(&mut self) {
         self.network.reset();
+        if let Some(irs) = &mut self.ir {
+            for ir in irs {
+                ir.reset();
+            }
+        }
         self.mix_gains = None;
     }
 
@@ -71,7 +91,19 @@ impl Reverb {
             for (gain, target) in mix.iter_mut().zip(target_mix) {
                 *gain += (target - *gain) * smoothing;
             }
-            let wet = self.network.process(dry, &target, smoothing);
+            let wet = if values[ParamId::Engine.as_index()] >= 0.5 {
+                if let Some([ir_left, ir_right]) = &mut self.ir {
+                    let mut wet_left = dry[0];
+                    let mut wet_right = dry[1];
+                    ir_left.process_block(std::slice::from_mut(&mut wet_left));
+                    ir_right.process_block(std::slice::from_mut(&mut wet_right));
+                    [wet_left, wet_right]
+                } else {
+                    [0.0, 0.0]
+                }
+            } else {
+                self.network.process(dry, &target, smoothing)
+            };
             *left = dry[0] * mix[1] + wet[0] * mix[0];
             *right = dry[1] * mix[1] + wet[1] * mix[0];
         }
