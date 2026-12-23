@@ -153,8 +153,6 @@ fn apply_eq_band(processor: &mut AudioProcessor, shared: &SharedState<ParamId>, 
         return;
     }
     let shape = shared.params.get(ParamId::para_type(i)) as u8;
-    let bell_dynamic =
-        shape == crate::eq::dsp::SHAPE_BELL && shared.params.get_bool(ParamId::para_dyn(i));
     let band = crate::eq::dsp::BandParams {
         freq: shared.params.get(ParamId::para_freq(i)) as f32,
         gain: shared.params.get(ParamId::para_gain(i)) as f32,
@@ -171,7 +169,7 @@ fn apply_eq_band(processor: &mut AudioProcessor, shared: &SharedState<ParamId>, 
         dyn_attack_ms: shared.params.get(ParamId::para_dyn_attack(i)) as f32,
         dyn_release_ms: shared.params.get(ParamId::para_dyn_release(i)) as f32,
         dyn_external: shared.params.get(ParamId::para_dyn_source(i)) >= 0.5,
-        dyn_spectral: bell_dynamic || shared.params.get(ParamId::para_dyn_mode(i)) >= 0.5,
+        dyn_spectral: shared.params.get(ParamId::para_dyn_mode(i)) >= 0.5,
     };
     processor.equalizer.set_para_band(i, band);
     processor.equalizer_2x.set_para_band(i, band);
@@ -207,8 +205,7 @@ fn apply_spectral_configs(processor: &mut AudioProcessor, shared: &SharedState<P
         let shape = shared.params.get(ParamId::para_type(i)) as u8;
         let on = shared.params.get_bool(ParamId::para_on(i))
             && shared.params.get_bool(ParamId::para_dyn(i))
-            && (shape == crate::eq::dsp::SHAPE_BELL
-                || shared.params.get(ParamId::para_dyn_mode(i)) >= 0.5)
+            && shared.params.get(ParamId::para_dyn_mode(i)) >= 0.5
             && crate::eq::dsp::dyn_capable(shape);
         let gain = shared.params.get(ParamId::para_gain(i)) as f32;
         let range_db = if shape == crate::eq::dsp::SHAPE_BELL {
@@ -903,7 +900,7 @@ pub fn spectral_active_params(params: &ParamStore<ParamId>) -> bool {
         let shape = params.get(ParamId::para_type(i)) as u8;
         params.get_bool(ParamId::para_on(i))
             && params.get_bool(ParamId::para_dyn(i))
-            && (shape == crate::eq::dsp::SHAPE_BELL || params.get(ParamId::para_dyn_mode(i)) >= 0.5)
+            && params.get(ParamId::para_dyn_mode(i)) >= 0.5
             && crate::eq::dsp::dyn_capable(shape)
     })
 }

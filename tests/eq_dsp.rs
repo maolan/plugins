@@ -490,6 +490,49 @@ fn spectral_ducks_resonance_but_not_neighbors() {
 }
 
 #[test]
+fn spectral_external_sidechain_ducks_only_loud_detected_frequencies() {
+    let n = 65_536;
+    let mut input = sine(1_000.0, n, 0.2);
+    for (a, b) in input.iter_mut().zip(sine(4_000.0, n, 0.2)) {
+        *a += b;
+    }
+    let mut sidechain = sine(1_000.0, n, 0.5);
+    for (a, b) in sidechain.iter_mut().zip(sine(4_000.0, n, 0.001)) {
+        *a += b;
+    }
+
+    let mut spec = SpectralDynamics::new();
+    let mut configs = off_configs();
+    configs[0] = SpectralBandConfig {
+        external: true,
+        ..spectral_bell(1_000.0, -40.0)
+    };
+    spec.configure(SR, &configs);
+
+    let mut out = input.clone();
+    for (chunk, sc) in out.chunks_mut(512).zip(sidechain.chunks(512)) {
+        spec.process_mono(chunk, Some(sc));
+    }
+
+    let bins = 192;
+    let tail = &out[3 * n / 4..];
+    let ref_tail = &input[3 * n / 4..];
+    let measured = measure_spectrum(&mut LogSpectrumAnalyzer::new(bins), tail, bins);
+    let reference = measure_spectrum(&mut LogSpectrumAnalyzer::new(bins), ref_tail, bins);
+
+    let triggered = reference[log_bin_of(1_000.0, bins)] - measured[log_bin_of(1_000.0, bins)];
+    let quiet = reference[log_bin_of(4_000.0, bins)] - measured[log_bin_of(4_000.0, bins)];
+    assert!(
+        triggered > 6.0,
+        "loud sidechain frequency ducked only {triggered} dB"
+    );
+    assert!(
+        quiet.abs() < 2.5,
+        "quiet sidechain frequency moved {quiet} dB"
+    );
+}
+
+#[test]
 fn spectral_ignores_quiet_signal() {
     let n = 32_768;
     let input = sine(1_000.0, n, 0.001); // about -60 dBFS, below threshold
@@ -722,6 +765,17 @@ fn latency_reported_per_processing_mode() {
     assert_eq!(eq_plugin::latency_samples(&store), LP_LATENCY);
     store.set(ParamId::ProcessingMode, 1.0);
     assert_eq!(eq_plugin::latency_samples(&store), HALFBAND_LATENCY);
+}
+
+#[test]
+fn dynamic_bell_band_mode_has_no_spectral_delay() {
+    let store = ParamStore::new(&PARAMS);
+    store.set(ParamId::para_on(0), 1.0);
+    store.set(ParamId::para_dyn(0), 1.0);
+    store.set(ParamId::para_dyn_mode(0), 0.0);
+    store.set(ParamId::para_type(0), SHAPE_BELL as f64);
+    assert!(!eq_plugin::spectral_active_params(&store));
+    assert_eq!(eq_plugin::latency_samples(&store), 0);
 }
 
 #[test]
