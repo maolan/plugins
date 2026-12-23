@@ -44,7 +44,7 @@ support for changing channel number, it will be implemented, but only then.
 ## Plugins
 
 - Instruments: Drums, Kick, Random, Sampler, Synth
-- Effects: Bitcrusher, Chorus, Compressor, DeEsser, Delay, Flanger, Formant,
+- Effects: Bitcrusher, Chorus, Compressor, Correct, DeEsser, Delay, Flanger, Formant,
   Gate, Invert, Lag, Limiter, Modeler, Parametric EQ, Phaser, Reverb, Saturator,
   Stereo, Transient, Tuner, Vocoder, Volume, Wah
 
