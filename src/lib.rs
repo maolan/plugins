@@ -15,6 +15,7 @@ pub mod bitcrusher;
 pub mod chorus;
 pub mod common;
 pub mod compressor;
+pub mod correct;
 pub mod deesser;
 pub mod delay;
 pub mod drums;
@@ -49,7 +50,7 @@ struct PluginApi {
     create: CreateFn,
 }
 
-static PLUGINS: [PluginApi; 27] = [
+static PLUGINS: [PluginApi; 28] = [
     PluginApi {
         descriptor: eq::clap_descriptor_ptr,
         create: eq::clap_create_plugin,
@@ -113,6 +114,10 @@ static PLUGINS: [PluginApi; 27] = [
     PluginApi {
         descriptor: synth::clap_descriptor_ptr,
         create: synth::clap_create_plugin,
+    },
+    PluginApi {
+        descriptor: correct::clap_descriptor_ptr,
+        create: correct::clap_create_plugin,
     },
     PluginApi {
         descriptor: tuner::clap_descriptor_ptr,
@@ -245,7 +250,7 @@ mod tests {
 
     #[test]
     fn factory_exports_unique_descriptors_including_new_effects() {
-        assert_eq!(unsafe { factory_get_plugin_count(null()) }, 27);
+        assert_eq!(unsafe { factory_get_plugin_count(null()) }, 28);
         let mut ids = HashSet::new();
         for index in 0..PLUGINS.len() as u32 {
             let descriptor = unsafe { factory_get_plugin_descriptor(null(), index) };
@@ -256,6 +261,7 @@ mod tests {
                 .to_string();
             assert!(ids.insert(id), "duplicate plugin ID at index {index}");
         }
+        assert!(ids.contains("rs.maolan.correct"));
         assert!(ids.contains("rs.maolan.transient"));
         assert!(ids.contains("rs.maolan.bitcrusher"));
         assert!(ids.contains("rs.maolan.invert"));

@@ -54,13 +54,13 @@ maolan-baseview = { version = "0.1.3", features = ["canvas"] }
 maolan-clap = "0.5.1"
 maolan-editor = { version = "0.1.6", default-features = false, features = ["embedded"] }
 maolan-widgets = "0.1.8"
-oxideav-basic = "0.0.12"
+oxideav-basic = "0.0.13"
 oxideav-core = "0.1.43"
-oxideav-flac = "0.0.13"
+oxideav-flac = "0.0.14"
 parking_lot = "0.13.0"
 pitch-detection = "0.3.0"
 portable-atomic = { version = "1.15.0", features = ["float"] }
-quick-xml = { version = "0.42.0", features = ["serialize"] }
+quick-xml = { version = "0.43.0", features = ["serialize"] }
 rand = "0.10.4"
 raw-window-handle = "0.6"
 rayon = "1.12.0"
@@ -71,6 +71,7 @@ serde_json = { version = "1.0.154", features = ["float_roundtrip"] }
 sha2 = "0.11.1"
 symphonia = { version = "0.6.1", features = ["aac", "alac", "flac", "isomp4", "mp3", "ogg", "vorbis", "wav"] }
 thiserror = "2.0.21"
+timestretch = "0.17.0"
 tracing = "0.1.44"
 ureq = { version = "3.5.2", features = ["json"] }
 urlencoding = "2.1.3"
