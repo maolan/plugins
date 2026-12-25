@@ -249,13 +249,13 @@ fn view(state: &State) -> Element<'_, Message> {
             .align_y(Alignment::Center),
         ]
         .spacing(14)
-        .align_x(Alignment::Center),
+        .align_x(Alignment::Start),
     )
     .padding(16)
     .width(Length::Fill)
     .height(Length::Fill)
-    .align_x(Horizontal::Center)
-    .align_y(Vertical::Center)
+    .align_x(Horizontal::Left)
+    .align_y(Vertical::Top)
     .into()
 }
 
