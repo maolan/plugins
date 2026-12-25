@@ -789,8 +789,14 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             Task::none()
         }
         Message::ToneBrowserModeSelected(mode) => {
+            if state.tone_browser_mode == mode {
+                return Task::none();
+            }
             state.tone_browser_mode = mode;
-            Task::none()
+            match mode {
+                ToneBrowserMode::Nam => start_search_models(state, true),
+                ToneBrowserMode::Ir => start_search_irs(state, true),
+            }
         }
         Message::ToneSourceSelected(source) => {
             if state.tone_source == source {
@@ -1207,7 +1213,7 @@ fn view(state: &State) -> Element<'_, Message> {
                 0.1
             ),
             knob(
-                "Input Cal",
+                "Calibration",
                 ParamId::InputCalibrationLevel,
                 p(ParamId::InputCalibrationLevel),
                 "dBu",
@@ -1630,7 +1636,7 @@ fn view(state: &State) -> Element<'_, Message> {
         content = content.push(browser);
     }
 
-    container(scrollable(content))
+    container(scrollable(content).spacing(8))
         .padding(16)
         .width(Length::Fill)
         .height(Length::Fill)
