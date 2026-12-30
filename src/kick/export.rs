@@ -1,13 +1,8 @@
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use symphonia::core::codecs::audio::{AudioDecoderOptions, CODEC_ID_NULL_AUDIO};
-use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::formats::probe::Hint;
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
 
+use crate::common::oxideav;
 use oxideav_core::{
     AudioFrame, CodecId, CodecParameters, Frame, MediaType, Packet, RuntimeContext, SampleFormat,
     StreamInfo, TimeBase,
@@ -217,99 +212,17 @@ pub fn export_sfz(
 pub type AudioDecodeResult = Result<(Vec<f32>, Vec<f32>, u32), Box<dyn std::error::Error>>;
 
 pub fn decode_audio_to_f32(path: &Path) -> AudioDecodeResult {
-    decode_with_symphonia(path)
-}
-
-fn decode_with_symphonia(path: &Path) -> AudioDecodeResult {
-    let file = File::open(path)?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-
-    let format_opts = FormatOptions::default();
-    let metadata_opts = MetadataOptions::default();
-    let decoder_opts = AudioDecoderOptions::default();
-
-    let mut format =
-        symphonia::default::get_probe().probe(&hint, mss, format_opts, metadata_opts)?;
-
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| {
-            t.codec_params
-                .as_ref()
-                .and_then(|p| p.audio())
-                .is_some_and(|a| a.codec != CODEC_ID_NULL_AUDIO)
-        })
-        .or_else(|| format.tracks().first())
-        .ok_or("no usable audio track")?;
-
-    let audio_params = track
-        .codec_params
-        .as_ref()
-        .and_then(|p| p.audio())
-        .ok_or("no usable audio track")?;
-
-    let channels = audio_params
-        .channels
-        .as_ref()
-        .map(|c| c.count())
-        .unwrap_or(1);
-    if channels == 0 {
-        return Err("no audio stream".into());
-    }
+    let (interleaved, channels, sample_rate) = oxideav::decode(path)?;
     if channels > 2 {
         return Err(format!("unsupported channel count: {channels}").into());
     }
 
-    let sample_rate = audio_params.sample_rate.unwrap_or(48_000);
-    let track_id = track.id;
-
-    let mut decoder =
-        symphonia::default::get_codecs().make_audio_decoder(audio_params, &decoder_opts)?;
-
-    let mut chunk = Vec::new();
-    let mut interleaved = Vec::new();
-
-    loop {
-        let packet = match format.next_packet() {
-            Ok(Some(packet)) => packet,
-            Ok(None) | Err(SymphoniaError::IoError(_)) => break,
-            Err(e) => return Err(e.into()),
-        };
-
-        if packet.track_id != track_id {
-            continue;
-        }
-
-        let decoded = decoder.decode(&packet)?;
-
-        decoded.copy_to_vec_interleaved(&mut chunk);
-        interleaved.extend_from_slice(&chunk);
+    let frames = interleaved.len() / channels;
+    let mut left = Vec::with_capacity(frames);
+    let mut right = Vec::with_capacity(frames);
+    for frame in interleaved.chunks_exact(channels) {
+        left.push(frame[0]);
+        right.push(if channels == 1 { frame[0] } else { frame[1] });
     }
-
-    if interleaved.is_empty() {
-        return Err("no samples decoded".into());
-    }
-
-    let mut left = Vec::with_capacity(interleaved.len() / channels.max(1));
-    let mut right = Vec::with_capacity(interleaved.len() / channels.max(1));
-
-    if channels == 1 {
-        for s in interleaved {
-            left.push(s);
-            right.push(s);
-        }
-    } else {
-        for chunk in interleaved.chunks(2) {
-            left.push(chunk[0]);
-            right.push(chunk[1]);
-        }
-    }
-
     Ok((left, right, sample_rate))
 }

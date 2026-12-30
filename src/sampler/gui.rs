@@ -10,6 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::common::oxideav;
 use maolan_baseview::iced::{
     Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Size, Task, Theme,
     alignment::{Horizontal, Vertical},
@@ -44,12 +45,6 @@ use maolan_widgets::piano::{
 ))]
 use raw_window_handle::RawWindowHandle;
 use raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
-use symphonia::core::{
-    codecs::audio::CODEC_ID_NULL_AUDIO,
-    formats::{FormatOptions, probe::Hint},
-    io::MediaSourceStream,
-    meta::MetadataOptions,
-};
 
 use crate::{
     common::{
@@ -1262,7 +1257,7 @@ fn is_instrument_file(path: &Path) -> bool {
     detect_format(path).is_some()
 }
 
-fn is_audio_file(path: &PathBuf) -> bool {
+fn is_audio_file(path: &Path) -> bool {
     let Some(extension) = path.extension().and_then(|ext| ext.to_str()) else {
         return false;
     };
@@ -1275,38 +1270,9 @@ fn is_audio_file(path: &PathBuf) -> bool {
     is_mono_or_stereo(path)
 }
 
-fn is_mono_or_stereo(path: &PathBuf) -> bool {
-    let Ok(file) = fs::File::open(path) else {
-        return false;
-    };
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-    let format_opts = FormatOptions::default();
-    let metadata_opts = MetadataOptions::default();
-    let Ok(format) = symphonia::default::get_probe().probe(&hint, mss, format_opts, metadata_opts)
-    else {
-        return false;
-    };
-    format
-        .tracks()
-        .iter()
-        .find(|t| {
-            t.codec_params
-                .as_ref()
-                .and_then(|p| p.audio())
-                .is_some_and(|a| a.codec != CODEC_ID_NULL_AUDIO)
-        })
-        .or_else(|| format.tracks().first())
-        .and_then(|track| track.codec_params.as_ref())
-        .and_then(|params| params.audio())
-        .and_then(|audio| audio.channels.clone())
-        .map(|channels| {
-            let count = channels.count();
-            count == 1 || count == 2
-        })
+fn is_mono_or_stereo(path: &Path) -> bool {
+    oxideav::probe(path)
+        .map(|(channels, _)| channels == 1 || channels == 2)
         .unwrap_or(false)
 }
 

@@ -245,7 +245,7 @@ impl Wavetable {
         Some(wt)
     }
 
-    /// Decode an audio file with symphonia and build a wavetable from it.
+    /// Decode an audio file with OxideAV and build a wavetable from it.
     pub fn from_wav_file(path: &Path) -> Result<Self, LoadError> {
         let file = decode_file(path)?;
         Self::from_audio_file(&file).ok_or(LoadError::EmptySample)

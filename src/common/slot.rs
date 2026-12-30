@@ -19,12 +19,26 @@ impl<T> SeqLockSlot<T> {
     }
 
     pub fn write(&self, f: impl FnOnce(&mut T)) {
-        let old = self.seq.fetch_add(1, Ordering::Relaxed);
-        debug_assert_eq!(old % 2, 0, "SeqLockSlot: concurrent writers detected");
+        let mut seq = self.seq.load(Ordering::Relaxed);
+        loop {
+            if seq.is_multiple_of(2)
+                && let Ok(actual) = self.seq.compare_exchange_weak(
+                    seq,
+                    seq + 1,
+                    Ordering::Acquire,
+                    Ordering::Relaxed,
+                )
+            {
+                seq = actual;
+                break;
+            }
+            std::hint::spin_loop();
+            seq = self.seq.load(Ordering::Acquire);
+        }
 
         unsafe { f(&mut *self.data.get()) };
 
-        self.seq.fetch_add(1, Ordering::Release);
+        self.seq.store(seq + 2, Ordering::Release);
     }
 
     pub fn read(&self, out: &mut T) -> bool
@@ -49,5 +63,30 @@ impl<T> SeqLockSlot<T> {
         while !self.read(out) {
             std::hint::spin_loop();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn concurrent_writers_are_serialized() {
+        let slot = Arc::new(SeqLockSlot::new(0_u64));
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let slot = Arc::clone(&slot);
+                scope.spawn(move || {
+                    for _ in 0..5_000 {
+                        slot.write(|value| *value += 1);
+                    }
+                });
+            }
+        });
+
+        let mut value = 0;
+        slot.read_spin(&mut value);
+        assert_eq!(value, 20_000);
     }
 }

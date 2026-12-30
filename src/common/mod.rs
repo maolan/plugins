@@ -25,6 +25,7 @@ pub mod monolith_cache;
 pub mod mts_esp;
 pub mod noise;
 pub mod oscillator;
+pub(crate) mod oxideav;
 pub mod param_events;
 pub mod param_store;
 pub mod phasor;
