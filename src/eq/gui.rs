@@ -10,7 +10,7 @@ use crate::common::{
 };
 use crate::eq::dsp::{self, Biquad};
 use crate::eq::params::{PARAMS, ParamId, ParamIdExt};
-use crate::eq::plugin::{SPECTRUM_BINS, SharedState};
+use crate::eq::plugin::{SPECTRUM_BINS, SharedState, levels_snapshot, parameter_snapshot};
 
 use maolan_widgets::multi_toggler::horizontal_multi_toggler;
 
@@ -22,7 +22,7 @@ use maolan_baseview::iced::{
     widget::{
         canvas,
         canvas::{Action as CanvasAction, Frame, Geometry, Path, Program, Text},
-        column, container, row, text,
+        column, container, mouse_area, responsive, row, scrollable, text,
     },
 };
 use std::{
@@ -291,7 +291,7 @@ pub enum Message {
     SetMatchPeer(u32),
     ApplyEqMatch,
     ToggleInstanceList,
-    SelectGhostPeer(u32),
+    SelectInstance(u32),
     NoOp,
     UiTick,
     Preset(preset::Msg),
@@ -303,8 +303,17 @@ impl From<preset::Msg> for Message {
     }
 }
 
+#[derive(Clone)]
+struct EqInstancePreview {
+    data: bus::PluginSharedData,
+    label: String,
+}
+
 struct State {
     shared: Arc<SharedState<ParamId>>,
+    active_slot: u32,
+    active_params: bus::EqParameters,
+    active_levels: bus::EqLevels,
     selected_band: Option<usize>,
     selection: HashSet<usize>,
     active_gestures: HashSet<ParamId>,
@@ -326,11 +335,11 @@ struct State {
     sketch_mode: bool,
     last_sketch: Vec<(f32, f32)>,
     eq_peers: Vec<bus::PluginSharedData>,
+    eq_instances: Vec<EqInstancePreview>,
     match_peer: Option<u32>,
     show_instances: bool,
     ghost_peer: Option<u32>,
     ghost_bands: Vec<bus::EqBand>,
-    peer_band_counts: Vec<(u32, usize)>,
     preset_ui: PresetUi,
 }
 
@@ -340,11 +349,154 @@ impl Drop for State {
     }
 }
 
+impl State {
+    fn active_slot(&self) -> u32 {
+        if self.active_slot == u32::MAX {
+            self.shared.own_slot()
+        } else {
+            self.active_slot
+        }
+    }
+
+    fn active_is_own(&self) -> bool {
+        self.active_slot == u32::MAX || self.active_slot == self.shared.own_slot()
+    }
+
+    fn param(&self, id: ParamId) -> f64 {
+        if self.active_is_own() {
+            self.shared.params.get(id)
+        } else {
+            self.active_params.values[id.as_index()]
+        }
+    }
+
+    fn param_bool(&self, id: ParamId) -> bool {
+        self.param(id) >= 0.5
+    }
+
+    fn set_active_param(&mut self, id: ParamId, value: f64) {
+        if self.active_is_own() {
+            self.shared.set_param_outbound_only(id, value);
+        } else {
+            self.active_params.values[id.as_index()] = value;
+            self.active_params.revision = self.active_params.revision.wrapping_add(1).max(1);
+            bus::write_eq_parameters(self.active_slot(), &self.active_params);
+            bus::write_eq_commands(self.active_slot(), &self.active_params);
+        }
+    }
+
+    fn active_gesture_begin(&self, id: ParamId) {
+        if self.active_is_own() {
+            self.shared.mark_gesture_begin_pending(id);
+        }
+    }
+
+    fn active_gesture_end(&self, id: ParamId) {
+        if self.active_is_own() {
+            self.shared.mark_gesture_end_pending(id);
+        }
+    }
+
+    fn active_mark_dirty(&self) {
+        if self.active_is_own() {
+            self.shared.mark_dirty();
+        }
+    }
+
+    fn active_listen_band(&self) -> u32 {
+        if self.active_is_own() {
+            self.shared.get_listen_band()
+        } else {
+            self.active_params.listen_band
+        }
+    }
+
+    fn set_active_listen_band(&mut self, band: u32) {
+        if self.active_listen_band() == band {
+            return;
+        }
+        if self.active_is_own() {
+            self.shared.set_listen_band(band);
+        } else {
+            self.active_params.listen_band = band;
+            self.active_params.revision = self.active_params.revision.wrapping_add(1).max(1);
+            bus::write_eq_parameters(self.active_slot(), &self.active_params);
+            bus::write_eq_commands(self.active_slot(), &self.active_params);
+        }
+    }
+
+    fn set_active_dyn_visual_band(&mut self, band: Option<usize>) {
+        let band = band.map_or(32, |band| band as u32);
+        let current = if self.active_is_own() {
+            self.shared.get_dyn_visual_band()
+        } else {
+            self.active_params.dyn_visual_band
+        };
+        if current == band {
+            return;
+        }
+        if self.active_is_own() {
+            self.shared.set_dyn_visual_band(if band == 32 {
+                None
+            } else {
+                Some(band as usize)
+            });
+        } else {
+            self.active_params.dyn_visual_band = band;
+            self.active_params.revision = self.active_params.revision.wrapping_add(1).max(1);
+            bus::write_eq_parameters(self.active_slot(), &self.active_params);
+            bus::write_eq_commands(self.active_slot(), &self.active_params);
+        }
+    }
+
+    fn select_instance(&mut self, slot: u32) {
+        self.active_slot = if slot == self.shared.own_slot() {
+            u32::MAX
+        } else {
+            slot
+        };
+        self.active_params = bus::EqParameters::default();
+        self.active_levels = bus::EqLevels::default();
+        if !self.active_is_own() {
+            bus::read_eq_parameters(self.active_slot(), &mut self.active_params);
+            bus::read_eq_levels(self.active_slot(), &mut self.active_levels);
+        }
+        self.selected_band = None;
+        self.selection.clear();
+        self.active_gestures.clear();
+        self.ghost_peer = None;
+        self.ghost_bands.clear();
+    }
+
+    fn refresh_active(&mut self) {
+        if self.active_is_own() {
+            self.active_levels = levels_snapshot(&self.shared);
+        } else {
+            let mut parameters = self.active_params;
+            if bus::read_eq_parameters(self.active_slot(), &mut parameters)
+                && parameters.revision >= self.active_params.revision
+            {
+                self.active_params = parameters;
+            }
+            bus::read_eq_levels(self.active_slot(), &mut self.active_levels);
+        }
+        if !self.spectrum_frozen {
+            self.pre_spectrum_db = self.active_levels.pre_spectrum;
+            self.post_spectrum_db = self.active_levels.post_spectrum;
+        }
+        self.band_gr_db = self.active_levels.band_gr_db;
+        self.set_active_dyn_visual_band(self.selected_band);
+    }
+}
+
 fn init(shared: Arc<SharedState<ParamId>>) -> (State, Task<Message>) {
     bus::add_needs(bus::NEED_FFT);
     (
         State {
             shared,
+            active_slot: u32::MAX,
+            active_params: bus::EqParameters::default(),
+            active_levels: bus::EqLevels::default(),
             selected_band: None,
             selection: HashSet::new(),
             active_gestures: HashSet::new(),
@@ -362,11 +514,11 @@ fn init(shared: Arc<SharedState<ParamId>>) -> (State, Task<Message>) {
             sketch_mode: false,
             last_sketch: Vec::new(),
             eq_peers: Vec::new(),
+            eq_instances: Vec::new(),
             match_peer: None,
             show_instances: false,
             ghost_peer: None,
             ghost_bands: Vec::new(),
-            peer_band_counts: Vec::new(),
             preset_ui: PresetUi::new(<SharedState<ParamId> as PresetProvider>::DIR_NAME),
         },
         next_ui_tick_task(),
@@ -382,111 +534,115 @@ fn next_ui_tick_task() -> Task<Message> {
     )
 }
 
+fn instance_label(track_name: &str, ordinal: u32, track_instance_count: usize) -> String {
+    if track_name.is_empty() {
+        format!("EQ #{ordinal}")
+    } else if track_instance_count > 1 {
+        format!("{track_name} #{ordinal}")
+    } else {
+        track_name.to_string()
+    }
+}
+
 fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
         Message::SetParam(id, value) => {
             if state.active_gestures.insert(id) {
-                state.shared.mark_gesture_begin_pending(id);
+                state.active_gesture_begin(id);
             }
-            state.shared.set_param_outbound_only(id, value as f64);
+            state.set_active_param(id, value as f64);
             if let Some(band) = gain_param_band(id)
-                && state.shared.params.get_bool(ParamId::para_dyn(band))
-                && BandType::from(state.shared.params.get(ParamId::para_type(band)) as u8)
+                && state.param_bool(ParamId::para_dyn(band))
+                && BandType::from(state.param(ParamId::para_type(band)) as u8)
                     .supports_dynamic_target()
             {
                 let range_id = ParamId::para_dyn_range(band);
                 if state.active_gestures.insert(range_id) {
-                    state.shared.mark_gesture_begin_pending(range_id);
+                    state.active_gesture_begin(range_id);
                 }
-                state
-                    .shared
-                    .set_param_outbound_only(range_id, (-value.clamp(-24.0, 24.0)) as f64);
+                state.set_active_param(range_id, (-value.clamp(-24.0, 24.0)) as f64);
             }
         }
         Message::SetParamImmediate(id, value) => {
-            state.shared.set_param_outbound_only(id, value as f64);
-            state.shared.mark_gesture_begin_pending(id);
-            state.shared.mark_gesture_end_pending(id);
+            state.set_active_param(id, value as f64);
+            state.active_gesture_begin(id);
+            state.active_gesture_end(id);
         }
         Message::SetBandFreqGain(index, freq, gain) => {
             let freq = freq.clamp(20.0, 20_000.0);
-            let shape = state.shared.params.get(ParamId::para_type(index)) as u8;
-            let dynamic_target_mode = state.shared.params.get_bool(ParamId::para_dyn(index))
+            let shape = state.param(ParamId::para_type(index)) as u8;
+            let dynamic_target_mode = state.param_bool(ParamId::para_dyn(index))
                 && BandType::from(shape).supports_dynamic_target();
             let value = gain.clamp(-24.0, 24.0);
-            let old_gain_for_shift = state.shared.params.get(ParamId::para_gain(index)) as f32;
+            let old_gain_for_shift = state.param(ParamId::para_gain(index)) as f32;
             if state.selection.len() > 1 && state.selection.contains(&index) {
-                let old_freq = state.shared.params.get(ParamId::para_freq(index)) as f32;
+                let old_freq = state.param(ParamId::para_freq(index)) as f32;
                 let log_shift = (freq / old_freq.clamp(20.0, 20_000.0)).ln();
                 let gain_shift = if dynamic_target_mode {
                     0.0
                 } else {
                     value - old_gain_for_shift
                 };
-                for &other in &state.selection {
+                for other in state.selection.iter().copied().collect::<Vec<_>>() {
                     if other == index {
                         continue;
                     }
                     let ofid = ParamId::para_freq(other);
                     let ogid = ParamId::para_gain(other);
-                    let of = state.shared.params.get(ofid) as f32;
-                    let og = state.shared.params.get(ogid) as f32;
+                    let of = state.param(ofid) as f32;
+                    let og = state.param(ogid) as f32;
                     let nf = (of * log_shift.exp()).clamp(20.0, 20_000.0);
                     let ng = (og + gain_shift).clamp(-24.0, 24.0);
                     if state.active_gestures.insert(ofid) {
-                        state.shared.mark_gesture_begin_pending(ofid);
+                        state.active_gesture_begin(ofid);
                     }
-                    state.shared.set_param_outbound_only(ofid, nf as f64);
+                    state.set_active_param(ofid, nf as f64);
                     if !dynamic_target_mode {
                         if state.active_gestures.insert(ogid) {
-                            state.shared.mark_gesture_begin_pending(ogid);
+                            state.active_gesture_begin(ogid);
                         }
-                        state.shared.set_param_outbound_only(ogid, ng as f64);
+                        state.set_active_param(ogid, ng as f64);
                     }
                 }
             }
             let fid = ParamId::para_freq(index);
             let gid = ParamId::para_gain(index);
             if state.active_gestures.insert(fid) {
-                state.shared.mark_gesture_begin_pending(fid);
+                state.active_gesture_begin(fid);
             }
-            state.shared.set_param_outbound_only(fid, freq as f64);
+            state.set_active_param(fid, freq as f64);
             if dynamic_target_mode {
                 let threshold_id = ParamId::para_dyn_threshold(index);
                 if state.active_gestures.insert(threshold_id) {
-                    state.shared.mark_gesture_begin_pending(threshold_id);
+                    state.active_gesture_begin(threshold_id);
                 }
-                state
-                    .shared
-                    .set_param_outbound_only(threshold_id, value as f64);
+                state.set_active_param(threshold_id, value as f64);
             } else {
                 if state.active_gestures.insert(gid) {
-                    state.shared.mark_gesture_begin_pending(gid);
+                    state.active_gesture_begin(gid);
                 }
-                state.shared.set_param_outbound_only(gid, value as f64);
+                state.set_active_param(gid, value as f64);
             }
         }
         Message::StartBandDynamicTarget(index, threshold, target_gain) => {
-            let shape = state.shared.params.get(ParamId::para_type(index)) as u8;
+            let shape = state.param(ParamId::para_type(index)) as u8;
             if !BandType::from(shape).supports_dynamic_target() {
                 return Task::none();
             }
             let dyn_id = ParamId::para_dyn(index);
             let threshold_id = ParamId::para_dyn_threshold(index);
-            if !state.shared.params.get_bool(dyn_id) {
-                state.shared.set_param_outbound_only(dyn_id, 1.0);
-                state.shared.mark_gesture_begin_pending(dyn_id);
-                state.shared.mark_gesture_end_pending(dyn_id);
-                state
-                    .shared
-                    .set_param_outbound_only(threshold_id, threshold.clamp(-24.0, 24.0) as f64);
-                state.shared.mark_gesture_begin_pending(threshold_id);
-                state.shared.mark_gesture_end_pending(threshold_id);
+            if !state.param_bool(dyn_id) {
+                state.set_active_param(dyn_id, 1.0);
+                state.active_gesture_begin(dyn_id);
+                state.active_gesture_end(dyn_id);
+                state.set_active_param(threshold_id, threshold.clamp(-24.0, 24.0) as f64);
+                state.active_gesture_begin(threshold_id);
+                state.active_gesture_end(threshold_id);
             }
             return update(state, Message::SetBandDynamicTarget(index, target_gain));
         }
         Message::SetBandDynamicTarget(index, target_gain) => {
-            let shape = state.shared.params.get(ParamId::para_type(index)) as u8;
+            let shape = state.param(ParamId::para_type(index)) as u8;
             if !BandType::from(shape).supports_dynamic_target() {
                 return Task::none();
             }
@@ -494,23 +650,19 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             let dyn_id = ParamId::para_dyn(index);
             let range_id = ParamId::para_dyn_range(index);
             let target_gain = target_gain.clamp(-24.0, 24.0);
-            if !state.shared.params.get_bool(dyn_id) {
-                state.shared.set_param_outbound_only(dyn_id, 1.0);
-                state.shared.mark_gesture_begin_pending(dyn_id);
-                state.shared.mark_gesture_end_pending(dyn_id);
+            if !state.param_bool(dyn_id) {
+                state.set_active_param(dyn_id, 1.0);
+                state.active_gesture_begin(dyn_id);
+                state.active_gesture_end(dyn_id);
             }
             if state.active_gestures.insert(gain_id) {
-                state.shared.mark_gesture_begin_pending(gain_id);
+                state.active_gesture_begin(gain_id);
             }
             if state.active_gestures.insert(range_id) {
-                state.shared.mark_gesture_begin_pending(range_id);
+                state.active_gesture_begin(range_id);
             }
-            state
-                .shared
-                .set_param_outbound_only(gain_id, target_gain as f64);
-            state
-                .shared
-                .set_param_outbound_only(range_id, (-target_gain).clamp(-24.0, 24.0) as f64);
+            state.set_active_param(gain_id, target_gain as f64);
+            state.set_active_param(range_id, (-target_gain).clamp(-24.0, 24.0) as f64);
         }
         Message::EndBandDrag(index) => {
             let end_gestures = |state: &mut State, band: usize| {
@@ -519,16 +671,16 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 let range_id = ParamId::para_dyn_range(band);
                 let threshold_id = ParamId::para_dyn_threshold(band);
                 if state.active_gestures.remove(&fid) {
-                    state.shared.mark_gesture_end_pending(fid);
+                    state.active_gesture_end(fid);
                 }
                 if state.active_gestures.remove(&gid) {
-                    state.shared.mark_gesture_end_pending(gid);
+                    state.active_gesture_end(gid);
                 }
                 if state.active_gestures.remove(&range_id) {
-                    state.shared.mark_gesture_end_pending(range_id);
+                    state.active_gesture_end(range_id);
                 }
                 if state.active_gestures.remove(&threshold_id) {
-                    state.shared.mark_gesture_end_pending(threshold_id);
+                    state.active_gesture_end(threshold_id);
                 }
             };
             if state.selection.contains(&index) {
@@ -541,51 +693,45 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             }
         }
         Message::SetBoolParam(id, value) => {
-            state
-                .shared
-                .set_param_outbound_only(id, if value { 1.0 } else { 0.0 });
-            state.shared.mark_gesture_begin_pending(id);
-            state.shared.mark_gesture_end_pending(id);
+            state.set_active_param(id, if value { 1.0 } else { 0.0 });
+            state.active_gesture_begin(id);
+            state.active_gesture_end(id);
             if value
                 && let Some(band) = dyn_param_band(id)
-                && BandType::from(state.shared.params.get(ParamId::para_type(band)) as u8)
+                && BandType::from(state.param(ParamId::para_type(band)) as u8)
                     .supports_dynamic_target()
             {
-                let gain = state.shared.params.get(ParamId::para_gain(band)) as f32;
+                let gain = state.param(ParamId::para_gain(band)) as f32;
                 let range_id = ParamId::para_dyn_range(band);
-                state
-                    .shared
-                    .set_param_outbound_only(range_id, (-gain).clamp(-24.0, 24.0) as f64);
-                state.shared.mark_gesture_begin_pending(range_id);
-                state.shared.mark_gesture_end_pending(range_id);
+                state.set_active_param(range_id, (-gain).clamp(-24.0, 24.0) as f64);
+                state.active_gesture_begin(range_id);
+                state.active_gesture_end(range_id);
             } else if !value
                 && let Some(band) = dyn_param_band(id)
-                && BandType::from(state.shared.params.get(ParamId::para_type(band)) as u8)
+                && BandType::from(state.param(ParamId::para_type(band)) as u8)
                     .supports_dynamic_target()
             {
-                let threshold = state.shared.params.get(ParamId::para_dyn_threshold(band)) as f32;
+                let threshold = state.param(ParamId::para_dyn_threshold(band)) as f32;
                 let gain_id = ParamId::para_gain(band);
-                state
-                    .shared
-                    .set_param_outbound_only(gain_id, threshold.clamp(-24.0, 24.0) as f64);
-                state.shared.mark_gesture_begin_pending(gain_id);
-                state.shared.mark_gesture_end_pending(gain_id);
+                state.set_active_param(gain_id, threshold.clamp(-24.0, 24.0) as f64);
+                state.active_gesture_begin(gain_id);
+                state.active_gesture_end(gain_id);
             }
         }
         Message::ReleaseParam(id) => {
             if state.active_gestures.remove(&id) {
-                state.shared.mark_gesture_end_pending(id);
+                state.active_gesture_end(id);
             }
             if let Some(band) = gain_param_band(id) {
                 let range_id = ParamId::para_dyn_range(band);
                 if state.active_gestures.remove(&range_id) {
-                    state.shared.mark_gesture_end_pending(range_id);
+                    state.active_gesture_end(range_id);
                 }
             }
         }
         Message::CreateBand(freq, gain) => {
             for i in 0..32 {
-                if !state.shared.params.get_bool(ParamId::para_on(i)) {
+                if !state.param_bool(ParamId::para_on(i)) {
                     let oid = ParamId::para_on(i);
                     let fid = ParamId::para_freq(i);
                     let gid = ParamId::para_gain(i);
@@ -597,20 +743,19 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     } else {
                         1.0 + (gain.abs() / 24.0) * 9.0
                     };
-                    state.shared.set_param_outbound_only(oid, 1.0);
-                    state.shared.set_param_outbound_only(fid, freq as f64);
-                    state.shared.set_param_outbound_only(gid, gain as f64);
-                    state.shared.set_param_outbound_only(qid, q as f64);
-                    state.shared.set_param_outbound_only(tid, 1.0);
-                    state.shared.set_param_outbound_only(did, 0.0);
+                    state.set_active_param(oid, 1.0);
+                    state.set_active_param(fid, freq as f64);
+                    state.set_active_param(gid, gain as f64);
+                    state.set_active_param(qid, q as f64);
+                    state.set_active_param(tid, 1.0);
+                    state.set_active_param(did, 0.0);
                     state.selected_band = Some(i);
                     state.selection.clear();
                     state.selection.insert(i);
                     break;
                 }
             }
-
-            state.last_registry_version = 0;
+            state.active_mark_dirty();
         }
         Message::SelectBand(index) => {
             state.selected_band = Some(index);
@@ -629,24 +774,22 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             }
         }
         Message::CycleBandShape(index) => {
-            let current = BandType::from(state.shared.params.get(ParamId::para_type(index)) as u8);
+            let current = BandType::from(state.param(ParamId::para_type(index)) as u8);
             let pos = BandType::ALL
                 .iter()
                 .position(|t| *t == current)
                 .unwrap_or(0);
             let next = BandType::ALL[(pos + 1) % BandType::ALL.len()];
             let id = ParamId::para_type(index);
-            state
-                .shared
-                .set_param_outbound_only(id, u8::from(next) as f64);
-            state.shared.mark_gesture_begin_pending(id);
-            state.shared.mark_gesture_end_pending(id);
+            state.set_active_param(id, u8::from(next) as f64);
+            state.active_gesture_begin(id);
+            state.active_gesture_end(id);
         }
         Message::ToggleListen(index) => {
-            if state.shared.get_listen_band() == index as u32 {
-                state.shared.set_listen_band(32);
+            if state.active_listen_band() == index as u32 {
+                state.set_active_listen_band(32);
             } else {
-                state.shared.set_listen_band(index as u32);
+                state.set_active_listen_band(index as u32);
             }
         }
         Message::DeselectBand => {
@@ -656,29 +799,24 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::DeleteBand => {
             if state.selection.is_empty() {
                 if let Some(sb) = state.selected_band {
-                    state
-                        .shared
-                        .set_param_outbound_only(ParamId::para_on(sb), 0.0);
+                    state.set_active_param(ParamId::para_on(sb), 0.0);
                 }
             } else {
-                for &band in &state.selection {
-                    state
-                        .shared
-                        .set_param_outbound_only(ParamId::para_on(band), 0.0);
+                for band in state.selection.iter().copied().collect::<Vec<_>>() {
+                    state.set_active_param(ParamId::para_on(band), 0.0);
                 }
             }
             state.selected_band = None;
             state.selection.clear();
-
-            state.last_registry_version = 0;
+            state.active_mark_dirty();
         }
         Message::SetChannels(mode) => {
-            state
-                .shared
-                .set_param_outbound_only(ParamId::Channels, u32::from(mode) as f64);
-            state.shared.sync_channels_from_params();
-            state.shared.request_audio_ports_rescan();
-            state.shared.mark_dirty();
+            state.set_active_param(ParamId::Channels, u32::from(mode) as f64);
+            if state.active_is_own() {
+                state.shared.sync_channels_from_params();
+                state.shared.request_audio_ports_rescan();
+            }
+            state.active_mark_dirty();
         }
         Message::TogglePreSpectrum => {
             state.show_pre_spectrum = !state.show_pre_spectrum;
@@ -713,17 +851,13 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         Message::ToggleInstanceList => {
             state.show_instances = !state.show_instances;
             if !state.show_instances {
+                state.select_instance(state.shared.own_slot());
                 state.ghost_peer = None;
                 state.ghost_bands.clear();
             }
         }
-        Message::SelectGhostPeer(slot) => {
-            if state.ghost_peer == Some(slot) {
-                state.ghost_peer = None;
-                state.ghost_bands.clear();
-            } else {
-                state.ghost_peer = Some(slot);
-            }
+        Message::SelectInstance(slot) => {
+            state.select_instance(slot);
         }
         Message::ApplyEqMatch => {
             let Some(peer_slot) = state.match_peer else {
@@ -760,25 +894,25 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             let mut clipboard = BAND_CLIPBOARD.lock();
             clipboard.clear();
             for i in 0..32 {
-                if !state.shared.params.get_bool(ParamId::para_on(i)) {
+                if !state.param_bool(ParamId::para_on(i)) {
                     continue;
                 }
                 clipboard.push(BandSnapshot {
-                    freq: p_of(&state.shared.params, ParamId::para_freq(i)),
-                    gain: p_of(&state.shared.params, ParamId::para_gain(i)),
-                    q: p_of(&state.shared.params, ParamId::para_q(i)),
-                    typ: p_of(&state.shared.params, ParamId::para_type(i)) as u8,
-                    slope: p_of(&state.shared.params, ParamId::para_slope(i)) as u8,
-                    placement: p_of(&state.shared.params, ParamId::para_placement(i)) as u8,
-                    dyn_on: state.shared.params.get_bool(ParamId::para_dyn(i)),
-                    dyn_threshold: p_of(&state.shared.params, ParamId::para_dyn_threshold(i)),
-                    dyn_ratio: p_of(&state.shared.params, ParamId::para_dyn_ratio(i)),
-                    dyn_knee: p_of(&state.shared.params, ParamId::para_dyn_knee(i)),
-                    dyn_range: p_of(&state.shared.params, ParamId::para_dyn_range(i)),
-                    dyn_attack: p_of(&state.shared.params, ParamId::para_dyn_attack(i)),
-                    dyn_release: p_of(&state.shared.params, ParamId::para_dyn_release(i)),
-                    dyn_source: p_of(&state.shared.params, ParamId::para_dyn_source(i)),
-                    dyn_mode: p_of(&state.shared.params, ParamId::para_dyn_mode(i)),
+                    freq: state.param(ParamId::para_freq(i)) as f32,
+                    gain: state.param(ParamId::para_gain(i)) as f32,
+                    q: state.param(ParamId::para_q(i)) as f32,
+                    typ: state.param(ParamId::para_type(i)) as u8,
+                    slope: state.param(ParamId::para_slope(i)) as u8,
+                    placement: state.param(ParamId::para_placement(i)) as u8,
+                    dyn_on: state.param_bool(ParamId::para_dyn(i)),
+                    dyn_threshold: state.param(ParamId::para_dyn_threshold(i)) as f32,
+                    dyn_ratio: state.param(ParamId::para_dyn_ratio(i)) as f32,
+                    dyn_knee: state.param(ParamId::para_dyn_knee(i)) as f32,
+                    dyn_range: state.param(ParamId::para_dyn_range(i)) as f32,
+                    dyn_attack: state.param(ParamId::para_dyn_attack(i)) as f32,
+                    dyn_release: state.param(ParamId::para_dyn_release(i)) as f32,
+                    dyn_source: state.param(ParamId::para_dyn_source(i)) as f32,
+                    dyn_mode: state.param(ParamId::para_dyn_mode(i)) as f32,
                 });
             }
         }
@@ -786,7 +920,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             let snapshots = BAND_CLIPBOARD.lock().clone();
             for snap in snapshots {
                 for i in 0..32 {
-                    if !state.shared.params.get_bool(ParamId::para_on(i)) {
+                    if !state.param_bool(ParamId::para_on(i)) {
                         for (id, value) in [
                             (ParamId::para_on(i), 1.0),
                             (ParamId::para_freq(i), snap.freq as f64),
@@ -805,51 +939,65 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                             (ParamId::para_dyn_source(i), snap.dyn_source as f64),
                             (ParamId::para_dyn_mode(i), snap.dyn_mode as f64),
                         ] {
-                            state.shared.set_param_outbound_only(id, value);
+                            state.set_active_param(id, value);
                         }
                         break;
                     }
                 }
             }
-            state.shared.mark_dirty();
-            state.last_registry_version = 0;
+            state.active_mark_dirty();
         }
         Message::NoOp => {}
         Message::Preset(msg) => {
             preset::update(&mut state.preset_ui, msg, state.shared.as_ref());
         }
         Message::UiTick => {
-            if !state.spectrum_frozen {
-                state.pre_spectrum_db = state.shared.input_spectrum_db();
-                state.post_spectrum_db = state.shared.output_spectrum_db();
-            }
-            for (i, gr) in state.band_gr_db.iter_mut().enumerate() {
-                *gr = state.shared.band_dyn_gain_db(i);
-            }
-            state.shared.set_dyn_visual_band(state.selected_band);
+            state.shared.refresh_track_info();
+            state.refresh_active();
 
             let version = bus::registry_version();
             if version != state.last_registry_version {
-                state.bus_peers = bus::discover(|p| p.plugin_type != bus::PluginType::Eq);
-                let own_slot = state.shared.own_slot();
-                state.eq_peers = bus::discover(|p| {
-                    p.plugin_type == bus::PluginType::Eq && p.slot_index() != own_slot
-                });
-                state.peer_band_counts = state
-                    .eq_peers
-                    .iter()
-                    .map(|p| {
-                        let count = p
-                            .bands_slot()
-                            .and_then(|slot| {
-                                let mut bands = bus::EqBands::default();
-                                slot.read(&mut bands).then_some(bands.len)
-                            })
-                            .unwrap_or(0);
-                        (p.slot_index(), count)
+                let active_slot = state.active_slot();
+                state.bus_peers = bus::discover(|p| p.slot_index() != active_slot);
+                let mut instances = bus::discover(|p| p.plugin_type == bus::PluginType::Eq);
+                instances.sort_by_key(|data| (data.track_name(), data.slot_index()));
+                let track_counts = instances.iter().fold(
+                    std::collections::BTreeMap::<String, usize>::new(),
+                    |mut counts, data| {
+                        *counts.entry(data.track_name()).or_default() += 1;
+                        counts
+                    },
+                );
+                let mut ordinals = std::collections::BTreeMap::<String, u32>::new();
+                state.eq_instances = instances
+                    .into_iter()
+                    .map(|data| {
+                        let track_name = data.track_name();
+                        let ordinal = ordinals.entry(track_name.clone()).or_default();
+                        *ordinal += 1;
+                        let label = instance_label(
+                            &track_name,
+                            *ordinal,
+                            track_counts.get(&track_name).copied().unwrap_or(1),
+                        );
+                        EqInstancePreview { data, label }
                     })
                     .collect();
+                state.eq_peers = state
+                    .eq_instances
+                    .iter()
+                    .filter(|preview| preview.data.slot_index() != active_slot)
+                    .map(|preview| preview.data)
+                    .collect();
                 state.last_registry_version = version;
+                if !state.active_is_own()
+                    && !state
+                        .eq_instances
+                        .iter()
+                        .any(|preview| preview.data.slot_index() == active_slot)
+                {
+                    state.select_instance(state.shared.own_slot());
+                }
             }
 
             if let Some(ghost) = state.ghost_peer {
@@ -881,11 +1029,11 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     }
                     let nyquist = state.shared.sample_rate() / 2.0;
                     for band_idx in 0..32 {
-                        if !state.shared.params.get_bool(ParamId::para_on(band_idx)) {
+                        if !state.param_bool(ParamId::para_on(band_idx)) {
                             continue;
                         }
-                        let freq = state.shared.params.get(ParamId::para_freq(band_idx)) as f32;
-                        let gain = state.shared.params.get(ParamId::para_gain(band_idx)) as f32;
+                        let freq = state.param(ParamId::para_freq(band_idx)) as f32;
+                        let gain = state.param(ParamId::para_gain(band_idx)) as f32;
                         if gain <= -0.1 {
                             continue;
                         }
@@ -909,45 +1057,50 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
     Task::none()
 }
 
-fn view(state: &State) -> Element<'_, Message> {
-    let p = |id: ParamId| state.shared.params.get(id) as f32;
+const MIN_INSTANCE_PREVIEW_HEIGHT: f32 = 200.0;
+const INSTANCE_PREVIEW_SPACING: f32 = 8.0;
 
-    let listen_band = state.shared.get_listen_band();
+fn instance_preview_height(viewport_height: f32, instance_count: usize) -> f32 {
+    if instance_count == 0 {
+        return MIN_INSTANCE_PREVIEW_HEIGHT;
+    }
+    let spacing = INSTANCE_PREVIEW_SPACING * instance_count.saturating_sub(1) as f32;
+    ((viewport_height - spacing) / instance_count as f32).max(MIN_INSTANCE_PREVIEW_HEIGHT)
+}
+
+fn response_canvas(state: &State) -> EqResponseCanvas {
+    let p = |id: ParamId| state.param(id) as f32;
+    let listen_band = state.active_listen_band();
     let is_listen_on = state
         .selected_band
         .map(|sb| listen_band == sb as u32)
         .unwrap_or(false);
+    let bands = (0..32)
+        .map(|i| {
+            (
+                i,
+                p(ParamId::para_freq(i)),
+                p(ParamId::para_gain(i)),
+                p(ParamId::para_q(i)),
+                state.param_bool(ParamId::para_on(i)),
+                p(ParamId::para_type(i)) as u8,
+                p(ParamId::para_slope(i)) as u8,
+                p(ParamId::para_placement(i)) as u8,
+            )
+        })
+        .collect();
+    let band_dyn_on = std::array::from_fn(|i| state.param_bool(ParamId::para_dyn(i)));
+    let band_dyn_threshold = std::array::from_fn(|i| p(ParamId::para_dyn_threshold(i)));
 
-    let mut bands = Vec::with_capacity(32);
-    for i in 0..32 {
-        bands.push((
-            i,
-            p(ParamId::para_freq(i)),
-            p(ParamId::para_gain(i)),
-            p(ParamId::para_q(i)),
-            state.shared.params.get_bool(ParamId::para_on(i)),
-            p(ParamId::para_type(i)) as u8,
-            p(ParamId::para_slope(i)) as u8,
-            p(ParamId::para_placement(i)) as u8,
-        ));
-    }
-
-    let mut band_dyn_on = [false; 32];
-    let mut band_dyn_threshold = [0.0; 32];
-    for i in 0..32 {
-        band_dyn_on[i] = state.shared.params.get_bool(ParamId::para_dyn(i));
-        band_dyn_threshold[i] = p(ParamId::para_dyn_threshold(i));
-    }
-    let sample_rate = state.shared.sample_rate();
-    let response = eq_response_graph(EqResponseCanvas {
-        bands: bands.clone(),
+    EqResponseCanvas {
+        bands,
         selection: state.selection.clone(),
         sketch_mode: state.sketch_mode,
         last_sketch: state.last_sketch.clone(),
         ghost_bands: state.ghost_bands.clone(),
         pre_spectrum_db: state.pre_spectrum_db,
         post_spectrum_db: state.post_spectrum_db,
-        stereo: state.shared.channels.load(Ordering::Acquire) >= 2,
+        stereo: state.param_bool(ParamId::Channels),
         show_pre: state.show_pre_spectrum,
         show_post: state.show_post_spectrum,
         tilt: state.tilt_db_per_oct,
@@ -955,11 +1108,130 @@ fn view(state: &State) -> Element<'_, Message> {
         selected_band: state.selected_band,
         band_dyn_on,
         band_dyn_threshold,
-        sample_rate,
+        sample_rate: state.shared.sample_rate(),
         listen_mode: is_listen_on,
         collision_scores: state.collision_scores,
         band_gr_db: state.band_gr_db,
-    });
+        peer_slot: None,
+    }
+}
+
+fn instance_response_canvas(state: &State, instance: &EqInstancePreview) -> EqResponseCanvas {
+    let slot = instance.data.slot_index();
+    if slot == state.active_slot() {
+        return response_canvas(state);
+    }
+
+    let (parameters, levels) = if slot == state.shared.own_slot() {
+        (
+            parameter_snapshot(&state.shared),
+            levels_snapshot(&state.shared),
+        )
+    } else {
+        let mut parameters = bus::EqParameters::default();
+        let mut levels = bus::EqLevels::default();
+        bus::read_eq_parameters(slot, &mut parameters);
+        bus::read_eq_levels(slot, &mut levels);
+        (parameters, levels)
+    };
+    let p = |id: ParamId| parameters.values[id.as_index()] as f32;
+    let bands = (0..32)
+        .map(|i| {
+            (
+                i,
+                p(ParamId::para_freq(i)),
+                p(ParamId::para_gain(i)),
+                p(ParamId::para_q(i)),
+                p(ParamId::para_on(i)) >= 0.5,
+                p(ParamId::para_type(i)) as u8,
+                p(ParamId::para_slope(i)) as u8,
+                p(ParamId::para_placement(i)) as u8,
+            )
+        })
+        .collect();
+    let band_dyn_on = std::array::from_fn(|i| p(ParamId::para_dyn(i)) >= 0.5);
+    let band_dyn_threshold = std::array::from_fn(|i| p(ParamId::para_dyn_threshold(i)));
+
+    EqResponseCanvas {
+        bands,
+        selection: HashSet::new(),
+        sketch_mode: false,
+        last_sketch: Vec::new(),
+        ghost_bands: Vec::new(),
+        pre_spectrum_db: levels.pre_spectrum,
+        post_spectrum_db: levels.post_spectrum,
+        stereo: p(ParamId::Channels) >= 0.5,
+        show_pre: state.show_pre_spectrum,
+        show_post: state.show_post_spectrum,
+        tilt: state.tilt_db_per_oct,
+        display_range_db: state.display_range_db,
+        selected_band: None,
+        band_dyn_on,
+        band_dyn_threshold,
+        sample_rate: state.shared.sample_rate(),
+        listen_mode: false,
+        collision_scores: [0.0; 32],
+        band_gr_db: levels.band_gr_db,
+        peer_slot: Some(slot),
+    }
+}
+
+fn instances_view(state: &State) -> Element<'static, Message> {
+    let instances = state
+        .eq_instances
+        .iter()
+        .map(|instance| {
+            (
+                instance.label.clone(),
+                instance_response_canvas(state, instance),
+            )
+        })
+        .collect::<Vec<_>>();
+    responsive(move |size| {
+        let preview_height = instance_preview_height(size.height, instances.len());
+        let mut entries = column![].spacing(INSTANCE_PREVIEW_SPACING);
+        if instances.is_empty() {
+            entries = entries.push(text("No EQ instances discovered").size(12));
+        }
+        for (label, graph) in &instances {
+            let background = if graph.peer_slot.is_none() {
+                Color::from_rgb(0.16, 0.16, 0.18)
+            } else {
+                Color::from_rgb(0.11, 0.11, 0.12)
+            };
+            let label = container(text(label.clone()).size(12))
+                .width(Length::Fixed(116.0))
+                .height(Length::Fill)
+                .padding(4)
+                .align_y(Vertical::Center)
+                .style(move |_theme: &Theme| container::Style {
+                    background: Some(background.into()),
+                    ..container::Style::default()
+                });
+            let label: Element<'static, Message> = if let Some(slot) = graph.peer_slot {
+                mouse_area(label)
+                    .on_press(Message::SelectInstance(slot))
+                    .into()
+            } else {
+                label.into()
+            };
+            let content = row![label, eq_response_graph(graph.clone())]
+                .spacing(8)
+                .height(Length::Fixed(preview_height))
+                .align_y(Alignment::Center);
+            entries = entries.push(content);
+        }
+        scrollable(entries).height(Length::Fill).into()
+    })
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+fn view(state: &State) -> Element<'_, Message> {
+    let p = |id: ParamId| state.param(id) as f32;
+
+    let response = eq_response_graph(response_canvas(state));
 
     let channels = p(ParamId::Channels).round() as u32;
     let channels_selected = if channels >= 2 { 1 } else { 0 };
@@ -1061,24 +1333,10 @@ fn view(state: &State) -> Element<'_, Message> {
     .spacing(12)
     .align_y(Alignment::Center);
 
-    let instance_row: Element<'_, Message> = if state.show_instances {
-        let mut strip = row![text("Instances").size(11)]
-            .spacing(8)
-            .align_y(Alignment::Center);
-        if state.peer_band_counts.is_empty() {
-            strip = strip.push(text("no other EQ instances in session").size(11));
-        }
-        for (slot, count) in &state.peer_band_counts {
-            let active = state.ghost_peer == Some(*slot);
-            let label = format!("{} EQ #{slot} ({count})", if active { "●" } else { "○" });
-            strip = strip.push(
-                maolan_baseview::iced::widget::button(text(label).size(11))
-                    .on_press(Message::SelectGhostPeer(*slot)),
-            );
-        }
-        strip.into()
+    let main_display = if state.show_instances {
+        instances_view(state)
     } else {
-        row![].spacing(0).into()
+        response
     };
 
     let knobs: Element<'_, Message> = if let Some(sb) = state.selected_band {
@@ -1118,18 +1376,12 @@ fn view(state: &State) -> Element<'_, Message> {
         .placeholder("Slope")
         .width(Length::Fixed(100.0));
 
-        let listen_checkbox = maolan_baseview::iced::widget::checkbox(is_listen_on)
-            .label("Listen")
-            .on_toggle(move |v| {
-                if v {
-                    state.shared.set_listen_band(sb as u32);
-                } else {
-                    state.shared.set_listen_band(32);
-                }
-                Message::UiTick
-            });
+        let listen_checkbox =
+            maolan_baseview::iced::widget::checkbox(state.active_listen_band() == sb as u32)
+                .label("Listen")
+                .on_toggle(move |_| Message::ToggleListen(sb));
 
-        let dyn_on = state.shared.params.get_bool(ParamId::para_dyn(sb));
+        let dyn_on = state.param_bool(ParamId::para_dyn(sb));
         let band_label = text(format!("Band {}", sb + 1))
             .size(13)
             .color(placement_color(p(ParamId::para_placement(sb)) as u8));
@@ -1253,7 +1505,7 @@ fn view(state: &State) -> Element<'_, Message> {
             .align_y(Alignment::Center)
             .into()
     };
-    let meter_channels = if state.shared.channels.load(Ordering::Acquire) >= 2 {
+    let meter_channels = if state.param_bool(ParamId::Channels) {
         2
     } else {
         1
@@ -1262,9 +1514,9 @@ fn view(state: &State) -> Element<'_, Message> {
     let display_row = row![
         gain_slider(ParamId::InputGain, p(ParamId::InputGain), "dB", 0.1,),
         vertical_ticks(),
-        vu_meter(meter_channels, state.shared.input_levels_db()),
-        response,
-        vu_meter(meter_channels, state.shared.output_levels_db()),
+        vu_meter(meter_channels, state.active_levels.input),
+        main_display,
+        vu_meter(meter_channels, state.active_levels.output),
         vertical_ticks(),
         gain_slider(ParamId::OutputGain, p(ParamId::OutputGain), "dB", 0.1,),
     ]
@@ -1276,7 +1528,6 @@ fn view(state: &State) -> Element<'_, Message> {
         preset::bar(&state.preset_ui),
         display_row,
         analyzer_controls,
-        instance_row,
         processing_controls,
         knobs
     ]
@@ -1334,6 +1585,7 @@ struct EqResponseCanvas {
     listen_mode: bool,
     collision_scores: [f32; 32],
     band_gr_db: [f32; 32],
+    peer_slot: Option<u32>,
 }
 
 pub fn placement_color(placement: u8) -> Color {
@@ -1502,6 +1754,9 @@ impl Program<Message> for EqResponseCanvas {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<CanvasAction<Message>> {
+        if self.peer_slot.is_some() {
+            return None;
+        }
         let local_bounds = Rectangle {
             x: 0.0,
             y: 0.0,
@@ -2831,10 +3086,6 @@ struct BandSnapshot {
 static BAND_CLIPBOARD: std::sync::LazyLock<parking_lot::Mutex<Vec<BandSnapshot>>> =
     std::sync::LazyLock::new(|| parking_lot::Mutex::new(Vec::new()));
 
-fn p_of(params: &crate::eq::params::ParamStore<ParamId>, id: ParamId) -> f32 {
-    params.get(id) as f32
-}
-
 fn band_param_index(id: ParamId, first: usize, stride: usize, count: usize) -> Option<usize> {
     let idx = id.as_index();
     if idx < first || idx >= first + stride * count {
@@ -2853,31 +3104,17 @@ fn dyn_param_band(id: ParamId) -> Option<usize> {
 }
 
 /// Creates bands from a fitted shape list (EQ Sketch and EQ Match share
-/// this), filling free band slots. Uses the same direct-store mechanism as
-/// double-click creation (proven against host echo behavior) and marks the
-/// session dirty so the change is picked up by state save.
+/// this), filling free band slots through the active-instance parameter path.
 fn create_fitted_bands(state: &mut State, fitted: &[(u8, f32, f32, f32, u8)]) {
     for &(shape, freq, gain, q, slope) in fitted {
         for i in 0..32 {
-            if !state.shared.params.get_bool(ParamId::para_on(i)) {
-                state
-                    .shared
-                    .set_param_outbound_only(ParamId::para_on(i), 1.0);
-                state
-                    .shared
-                    .set_param_outbound_only(ParamId::para_freq(i), freq as f64);
-                state
-                    .shared
-                    .set_param_outbound_only(ParamId::para_gain(i), gain as f64);
-                state
-                    .shared
-                    .set_param_outbound_only(ParamId::para_q(i), q as f64);
-                state
-                    .shared
-                    .set_param_outbound_only(ParamId::para_type(i), shape as f64);
-                state
-                    .shared
-                    .set_param_outbound_only(ParamId::para_slope(i), slope as f64);
+            if !state.param_bool(ParamId::para_on(i)) {
+                state.set_active_param(ParamId::para_on(i), 1.0);
+                state.set_active_param(ParamId::para_freq(i), freq as f64);
+                state.set_active_param(ParamId::para_gain(i), gain as f64);
+                state.set_active_param(ParamId::para_q(i), q as f64);
+                state.set_active_param(ParamId::para_type(i), shape as f64);
+                state.set_active_param(ParamId::para_slope(i), slope as f64);
                 state.selected_band = Some(i);
                 state.selection.clear();
                 state.selection.insert(i);
@@ -2885,8 +3122,7 @@ fn create_fitted_bands(state: &mut State, fitted: &[(u8, f32, f32, f32, u8)]) {
             }
         }
     }
-    state.shared.mark_dirty();
-    state.last_registry_version = 0;
+    state.active_mark_dirty();
 }
 
 const FIT_N: usize = 64;
@@ -3439,6 +3675,23 @@ unsafe impl Send for AnyWindowHandle {}
 mod tests {
     use super::*;
     use crate::eq::params::ParamStore;
+
+    #[test]
+    fn instance_previews_expand_until_they_need_a_scrollbar() {
+        assert_eq!(instance_preview_height(480.0, 1), 480.0);
+        assert_eq!(instance_preview_height(480.0, 2), 236.0);
+        assert_eq!(instance_preview_height(480.0, 3), 200.0);
+        assert!(3.0 * instance_preview_height(480.0, 3) + 2.0 * 8.0 > 480.0);
+    }
+
+    #[test]
+    fn instance_labels_number_only_tracks_with_multiple_eqs() {
+        assert_eq!(instance_label("Guitar", 1, 1), "Guitar");
+        assert_eq!(instance_label("Guitar", 2, 3), "Guitar #2");
+        assert_eq!(instance_label("Guitar", 3, 3), "Guitar #3");
+        assert_eq!(instance_label("", 1, 1), "EQ #1");
+        assert_eq!(instance_label("", 2, 1), "EQ #2");
+    }
 
     fn smooth_curve(center_freq: f32, depth: f32) -> Vec<(f32, f32)> {
         // A smooth, broad dip (Gaussian, ~1 octave wide) like a hand-drawn one.

@@ -213,8 +213,10 @@ static FACTORY: clap_plugin_factory = clap_plugin_factory {
 };
 
 unsafe extern "C-unwind" fn entry_init(_plugin_path: *const c_char) -> bool {
-    if let Ok(name) = std::env::var("MAOLAN_BILLBOARD_NAME") {
-        let _ = common::bus::init_billboard(&name);
+    let name = std::env::var("MAOLAN_BILLBOARD_NAME")
+        .unwrap_or_else(|_| common::bus::default_billboard_name());
+    if let Err(error) = common::bus::init_billboard(&name) {
+        tracing::warn!(%error, "Failed to initialize the plugin instance registry");
     }
     true
 }

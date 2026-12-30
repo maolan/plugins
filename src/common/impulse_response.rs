@@ -1,11 +1,6 @@
-use std::fs::File;
 use std::path::Path;
-use symphonia::core::codecs::audio::{AudioDecoderOptions, CODEC_ID_NULL_AUDIO};
-use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::FormatOptions;
-use symphonia::core::formats::probe::Hint;
-use symphonia::core::io::MediaSourceStream;
-use symphonia::core::meta::MetadataOptions;
+
+use crate::common::oxideav;
 
 pub const MAX_IR_SAMPLES: usize = 8192;
 
@@ -21,91 +16,13 @@ pub struct ImpulseResponse {
 
 impl ImpulseResponse {
     pub fn from_wav(path: &str, target_sample_rate: f32) -> Result<Self, String> {
-        let file = File::open(path).map_err(|err| format!("failed to open IR file: {err}"))?;
-        let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
-        let mut hint = Hint::new();
-        if let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) {
-            hint.with_extension(ext);
+        let (interleaved, channels, source_sample_rate) = oxideav::decode(Path::new(path))
+            .map_err(|error| format!("failed to decode IR file: {error}"))?;
+        let mut mono = Vec::with_capacity(interleaved.len() / channels);
+        for frame in interleaved.chunks_exact(channels) {
+            mono.push(frame.iter().copied().sum::<f32>() / channels as f32);
         }
-
-        let format_opts = FormatOptions::default();
-        let metadata_opts = MetadataOptions::default();
-        let decoder_opts = AudioDecoderOptions::default();
-
-        let mut format = symphonia::default::get_probe()
-            .probe(&hint, mss, format_opts, metadata_opts)
-            .map_err(|err| format!("failed to probe IR file: {err}"))?;
-
-        let track = format
-            .tracks()
-            .iter()
-            .find(|t| {
-                t.codec_params
-                    .as_ref()
-                    .and_then(|p| p.audio())
-                    .is_some_and(|a| a.codec != CODEC_ID_NULL_AUDIO)
-            })
-            .or_else(|| format.tracks().first())
-            .ok_or_else(|| "no usable audio track in IR file".to_string())?;
-
-        let audio_params = track
-            .codec_params
-            .as_ref()
-            .and_then(|p| p.audio())
-            .ok_or_else(|| "no usable audio track in IR file".to_string())?;
-
-        let channels = audio_params
-            .channels
-            .as_ref()
-            .map(|c| c.count())
-            .unwrap_or(1);
-        if channels == 0 {
-            return Err("no audio stream in IR file".to_string());
-        }
-
-        let source_sr = audio_params.sample_rate.unwrap_or(48_000) as f32;
-        let track_id = track.id;
-
-        let mut decoder = symphonia::default::get_codecs()
-            .make_audio_decoder(audio_params, &decoder_opts)
-            .map_err(|err| format!("failed to create IR decoder: {err}"))?;
-
-        let mut chunk: Vec<f32> = Vec::new();
-        let mut interleaved = Vec::new();
-
-        loop {
-            let packet = match format.next_packet() {
-                Ok(Some(packet)) => packet,
-                Ok(None) | Err(SymphoniaError::IoError(_)) => break,
-                Err(err) => return Err(format!("failed reading IR packets: {err}")),
-            };
-
-            if packet.track_id != track_id {
-                continue;
-            }
-
-            let decoded = decoder
-                .decode(&packet)
-                .map_err(|err| format!("failed decoding IR packet: {err}"))?;
-
-            decoded.copy_to_vec_interleaved(&mut chunk);
-            interleaved.extend_from_slice(&chunk);
-        }
-
-        if interleaved.is_empty() {
-            return Err("IR file contains no samples".to_string());
-        }
-
-        // Downmix to mono by averaging channels. If the file is already mono
-        // this is a no-op.
-        let mut mono = Vec::with_capacity(interleaved.len() / channels.max(1));
-        for frame in interleaved.chunks(channels.max(1)) {
-            let avg = frame.iter().copied().sum::<f32>() / channels.max(1) as f32;
-            mono.push(avg);
-        }
-
-        Self::from_samples(mono, source_sr, target_sample_rate)
+        Self::from_samples(mono, source_sample_rate as f32, target_sample_rate)
     }
 
     pub fn from_samples(

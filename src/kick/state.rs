@@ -454,8 +454,8 @@ fn default_layers() -> Vec<LayerConfig> {
         .map(|_| LayerConfig::default())
         .collect();
     if let Some(osc) = layers
-        .get_mut(0)
-        .and_then(|layer| layer.oscillators.get_mut(0))
+        .first_mut()
+        .and_then(|layer| layer.oscillators.first_mut())
     {
         osc.amplitude = 1.0;
     }

@@ -1,12 +1,6 @@
-use std::{fs::File, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
-use symphonia::core::{
-    codecs::audio::{AudioDecoderOptions, CODEC_ID_NULL_AUDIO},
-    errors::Error as SymphoniaError,
-    formats::{FormatOptions, probe::Hint},
-    io::MediaSourceStream,
-    meta::MetadataOptions,
-};
+use crate::common::oxideav;
 
 /// An audio file decoded into non-interleaved `f32` channels.
 ///
@@ -138,12 +132,12 @@ impl std::fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-/// Decode an audio file with symphonia.
+/// Decode an audio file with OxideAV.
 ///
 /// All decodeable channels are returned in non-interleaved order. If only a
 /// subset of channels is needed, use [`AudioFile::extract_channels`] afterward.
 pub fn decode_file(path: &Path) -> Result<AudioFile, LoadError> {
-    decode_with_symphonia(path, None)
+    decode_with_oxideav(path, None)
 }
 
 /// Decode an audio file and optionally extract specific channels during decode.
@@ -154,117 +148,40 @@ pub fn decode_file_channels(
     path: &Path,
     channels_to_extract: Option<&[usize]>,
 ) -> Result<AudioFile, LoadError> {
-    decode_with_symphonia(path, channels_to_extract)
+    decode_with_oxideav(path, channels_to_extract)
 }
 
-fn decode_with_symphonia(
+fn decode_with_oxideav(
     path: &Path,
     channels_to_extract: Option<&[usize]>,
 ) -> Result<AudioFile, LoadError> {
-    let file = File::open(path).map_err(|e| LoadError::Decode(e.to_string()))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-
-    let format_opts = FormatOptions::default();
-    let metadata_opts = MetadataOptions::default();
-    let decoder_opts = AudioDecoderOptions::default();
-
-    let mut format = symphonia::default::get_probe()
-        .probe(&hint, mss, format_opts, metadata_opts)
-        .map_err(|e| LoadError::Decode(format!("probe error: {e}")))?;
-
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| {
-            t.codec_params
-                .as_ref()
-                .and_then(|p| p.audio())
-                .is_some_and(|a| a.codec != CODEC_ID_NULL_AUDIO)
-        })
-        .or_else(|| format.tracks().first())
-        .ok_or(LoadError::NoAudioStream)?;
-
-    let audio_params = track
-        .codec_params
-        .as_ref()
-        .and_then(|p| p.audio())
-        .ok_or(LoadError::NoAudioStream)?;
-
-    let file_channels = audio_params
-        .channels
-        .as_ref()
-        .map(|c| c.count())
-        .unwrap_or(1);
-    if file_channels == 0 {
-        return Err(LoadError::NoAudioStream);
-    }
-
+    let (interleaved, file_channels, sample_rate) =
+        oxideav::decode(path).map_err(|error| LoadError::Decode(error.to_string()))?;
     if let Some(channels) = channels_to_extract {
-        for &ch in channels {
-            if ch >= file_channels {
+        for &channel in channels {
+            if channel >= file_channels {
                 return Err(LoadError::Decode(format!(
-                    "channel {ch} out of range (file has {file_channels} channels)"
+                    "channel {channel} out of range (file has {file_channels} channels)"
                 )));
             }
         }
     }
 
-    let sample_rate = audio_params.sample_rate.unwrap_or(48_000) as f32;
-    let track_id = track.id;
-
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(audio_params, &decoder_opts)
-        .map_err(|e| LoadError::Decode(format!("decoder init error: {e}")))?;
-
-    let mut chunk = Vec::new();
-    let mut interleaved = Vec::new();
-
-    loop {
-        let packet = match format.next_packet() {
-            Ok(Some(packet)) => packet,
-            Ok(None) | Err(SymphoniaError::IoError(_)) => break,
-            Err(e) => return Err(LoadError::Decode(format!("read error: {e}"))),
-        };
-
-        if packet.track_id != track_id {
-            continue;
-        }
-
-        let decoded = decoder
-            .decode(&packet)
-            .map_err(|e| LoadError::Decode(format!("decode error: {e}")))?;
-
-        decoded.copy_to_vec_interleaved(&mut chunk);
-        interleaved.extend_from_slice(&chunk);
-    }
-
-    if interleaved.is_empty() {
-        return Err(LoadError::EmptySample);
-    }
-
     let frames = interleaved.len() / file_channels;
     let channel_indices: Vec<usize> = match channels_to_extract {
-        Some(ch) => ch.to_vec(),
+        Some(channels) => channels.to_vec(),
         None => (0..file_channels).collect(),
     };
-
     let channels: Vec<Vec<f32>> = channel_indices
         .iter()
-        .map(|&source_ch| {
-            let mut data = Vec::with_capacity(frames);
-            for frame in 0..frames {
-                data.push(interleaved[frame * file_channels + source_ch]);
-            }
-            data
+        .map(|&source_channel| {
+            (0..frames)
+                .map(|frame| interleaved[frame * file_channels + source_channel])
+                .collect()
         })
         .collect();
-
     let (peak, rms) = compute_stats(&channels);
+    let sample_rate = sample_rate as f32;
 
     Ok(AudioFile {
         path: path.to_string_lossy().into_owned(),

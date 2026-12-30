@@ -17,13 +17,15 @@ use maolan_clap::{
     ffi::{
         CLAP_AUDIO_PORT_IS_MAIN, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_PARAM_GESTURE_BEGIN,
         CLAP_EVENT_PARAM_GESTURE_END, CLAP_EVENT_PARAM_VALUE, CLAP_EXT_AUDIO_PORTS, CLAP_EXT_GUI,
-        CLAP_EXT_LATENCY, CLAP_EXT_PARAMS, CLAP_EXT_STATE, CLAP_EXT_TAIL, CLAP_INVALID_ID,
-        CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_EQUALIZER, CLAP_PLUGIN_FEATURE_MONO,
-        CLAP_PLUGIN_FEATURE_STEREO, CLAP_PORT_MONO, CLAP_PROCESS_CONTINUE, CLAP_VERSION,
+        CLAP_EXT_LATENCY, CLAP_EXT_PARAMS, CLAP_EXT_STATE, CLAP_EXT_TAIL, CLAP_EXT_TRACK_INFO,
+        CLAP_EXT_TRACK_INFO_COMPAT, CLAP_INVALID_ID, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT,
+        CLAP_PLUGIN_FEATURE_EQUALIZER, CLAP_PLUGIN_FEATURE_MONO, CLAP_PLUGIN_FEATURE_STEREO,
+        CLAP_PORT_MONO, CLAP_PROCESS_CONTINUE, CLAP_TRACK_INFO_HAS_TRACK_NAME, CLAP_VERSION,
         clap_audio_port_info, clap_event_header, clap_event_param_gesture, clap_host,
-        clap_host_latency, clap_id, clap_istream, clap_ostream, clap_param_info, clap_plugin,
-        clap_plugin_audio_ports, clap_plugin_descriptor, clap_plugin_gui, clap_plugin_latency,
-        clap_plugin_params, clap_plugin_state, clap_plugin_tail, clap_process_status, clap_window,
+        clap_host_latency, clap_hostrack_info, clap_id, clap_istream, clap_ostream,
+        clap_param_info, clap_plugin, clap_plugin_audio_ports, clap_plugin_descriptor,
+        clap_plugin_gui, clap_plugin_latency, clap_plugin_params, clap_plugin_state,
+        clap_plugin_tail, clap_pluginrack_info, clap_process_status, clap_track_info, clap_window,
     },
     id::ClapId,
     process::Process,
@@ -118,6 +120,7 @@ struct AudioProcessor {
     post_spectrum: StereoSpectrumAnalyzer<SPECTRUM_BINS>,
     bus_data: Option<bus::PluginSharedData>,
     last_params_version: u64,
+    last_remote_params_revision: u64,
 }
 
 #[derive(Default)]
@@ -236,27 +239,84 @@ fn apply_spectral_configs(processor: &mut AudioProcessor, shared: &SharedState<P
     );
 }
 
+pub(crate) fn parameter_snapshot(shared: &SharedState<ParamId>) -> bus::EqParameters {
+    bus::EqParameters {
+        revision: 0,
+        values: std::array::from_fn(|i| {
+            shared
+                .params
+                .get(ParamId::from_raw(i as u32).expect("valid EQ parameter index"))
+        }),
+        listen_band: shared.get_listen_band(),
+        dyn_visual_band: shared.get_dyn_visual_band(),
+    }
+}
+
+fn publish_parameters(shared: &SharedState<ParamId>, revision: u64) {
+    let mut parameters = parameter_snapshot(shared);
+    parameters.revision = revision;
+    bus::write_eq_parameters(shared.own_slot(), &parameters);
+}
+
+pub(crate) fn levels_snapshot(shared: &SharedState<ParamId>) -> bus::EqLevels {
+    bus::EqLevels {
+        input: shared.input_levels_db(),
+        output: shared.output_levels_db(),
+        pre_spectrum: shared.input_spectrum_db(),
+        post_spectrum: shared.output_spectrum_db(),
+        band_gr_db: std::array::from_fn(|i| shared.band_dyn_gain_db(i)),
+    }
+}
+
+fn publish_levels(shared: &SharedState<ParamId>) {
+    bus::write_eq_levels(shared.own_slot(), &levels_snapshot(shared));
+}
+
+fn apply_remote_commands(shared: &SharedState<ParamId>, last_revision: &mut u64) {
+    let mut commands = bus::EqParameters::default();
+    if !bus::read_eq_commands(shared.own_slot(), &mut commands)
+        || commands.revision == *last_revision
+    {
+        return;
+    }
+    for (i, value) in commands.values.into_iter().enumerate() {
+        let id = ParamId::from_raw(i as u32).expect("valid EQ parameter index");
+        if shared.params.get(id) != value {
+            shared.set_param(id, value);
+        }
+    }
+    shared.set_listen_band(commands.listen_band);
+    shared.set_dyn_visual_band(if commands.dyn_visual_band == 32 {
+        None
+    } else {
+        Some(commands.dyn_visual_band as usize)
+    });
+    shared.sync_channels_from_params();
+    shared.request_audio_ports_rescan();
+    *last_revision = commands.revision;
+}
+
 fn apply_bus_bands(processor: &mut AudioProcessor, shared: &SharedState<ParamId>) {
     if let Some(ref bus) = processor.bus_data
         && let Some(slot) = bus.bands_slot()
     {
-        let mut count = 0;
         let mut bands = [bus::EqBand::default(); 64];
-        for i in 0..32 {
-            if shared.params.get_bool(ParamId::para_on(i)) && count < bands.len() {
-                bands[count] = bus::EqBand {
-                    freq: shared.params.get(ParamId::para_freq(i)) as f32,
-                    gain: shared.params.get(ParamId::para_gain(i)) as f32,
-                    q: shared.params.get(ParamId::para_q(i)) as f32,
-                    on: true,
-                    typ: shared.params.get(ParamId::para_type(i)) as u8,
-                    slope: shared.params.get(ParamId::para_slope(i)) as u8,
-                };
-                count += 1;
-            }
+        for (i, band) in bands.iter_mut().take(32).enumerate() {
+            *band = bus::EqBand {
+                freq: shared.params.get(ParamId::para_freq(i)) as f32,
+                gain: shared.params.get(ParamId::para_gain(i)) as f32,
+                q: shared.params.get(ParamId::para_q(i)) as f32,
+                on: shared.params.get_bool(ParamId::para_on(i)),
+                typ: shared.params.get(ParamId::para_type(i)) as u8,
+                slope: shared.params.get(ParamId::para_slope(i)) as u8,
+                placement: shared.params.get(ParamId::para_placement(i)) as u8,
+                dyn_on: shared.params.get_bool(ParamId::para_dyn(i)),
+                dyn_threshold: shared.params.get(ParamId::para_dyn_threshold(i)) as f32,
+                gr_db: shared.band_dyn_gain_db(i),
+            };
         }
         slot.write(|data| {
-            data.len = count;
+            data.len = 32;
             data.bands = bands;
         });
     }
@@ -369,6 +429,7 @@ impl AudioProcessor {
             post_spectrum: StereoSpectrumAnalyzer::new(),
             bus_data,
             last_params_version: 0,
+            last_remote_params_revision: 0,
         }
     }
 
@@ -432,6 +493,7 @@ impl AudioProcessor {
         process: &mut Process,
     ) -> clap_process_status {
         let ui_visible = shared.is_ui_visible();
+        apply_remote_commands(shared, &mut self.last_remote_params_revision);
         let mut changed_params: [Option<(ParamId, f64)>; 32] = [None; 32];
         let overflow = apply_param_events_eq(shared, &process.in_events(), &mut changed_params);
         {
@@ -480,6 +542,7 @@ impl AudioProcessor {
             }
             self.last_params_version = params_version;
         }
+        publish_parameters(shared, self.last_remote_params_revision);
 
         let frames = process.frames_count() as usize;
         if self.temp_left.len() < frames {
@@ -681,7 +744,7 @@ impl AudioProcessor {
                 output_r.data32(0)[..frames].copy_from_slice(&self.temp_right[..frames]);
             }
 
-            if ui_visible {
+            if ui_visible || bus::needs(bus::NEED_FFT) {
                 self.post_spectrum
                     .push_stereo(&self.temp_left[..frames], &self.temp_right[..frames]);
                 let out_peak_l = crate::simd::peak_abs(&self.temp_left[..frames]);
@@ -845,7 +908,7 @@ impl AudioProcessor {
             let mut output_port = process.audio_outputs(0);
             output_port.data32(0)[..frames].copy_from_slice(&self.temp_left[..frames]);
 
-            if ui_visible {
+            if ui_visible || bus::needs(bus::NEED_FFT) {
                 self.post_spectrum.push_mono(&self.temp_left[..frames]);
                 let out_peak_l = crate::simd::peak_abs(&self.temp_left[..frames]);
                 let out_db_l = if out_peak_l > 0.0 {
@@ -880,6 +943,7 @@ impl AudioProcessor {
             }
         }
 
+        publish_levels(shared);
         CLAP_PROCESS_CONTINUE
     }
 }
@@ -928,6 +992,38 @@ fn channel_count_from_value(value: f64) -> u32 {
 type Instance =
     crate::common::clap_harness::PluginInstance<SharedState<ParamId>, AudioProcessor, GuiBridge>;
 
+fn host_track_name(host: *const clap_host) -> Option<String> {
+    if host.is_null() {
+        return None;
+    }
+    for extension_id in [CLAP_EXT_TRACK_INFO, CLAP_EXT_TRACK_INFO_COMPAT] {
+        unsafe {
+            let get_extension = (*host).get_extension?;
+            let extension = get_extension(host, extension_id.as_ptr());
+            if extension.is_null() {
+                continue;
+            }
+            let get = (*(extension as *const clap_hostrack_info)).get?;
+            let mut info: clap_track_info = std::mem::zeroed();
+            if !get(host, &mut info) || info.flags & u64::from(CLAP_TRACK_INFO_HAS_TRACK_NAME) == 0
+            {
+                continue;
+            }
+            let bytes = info
+                .name
+                .iter()
+                .take_while(|&&byte| byte != 0)
+                .map(|&byte| byte as u8)
+                .collect::<Vec<_>>();
+            let name = String::from_utf8_lossy(&bytes).trim().to_string();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
 unsafe fn instance<'a>(plugin: *const clap_plugin) -> &'a mut Instance {
     unsafe {
         crate::common::clap_harness::instance::<SharedState<ParamId>, AudioProcessor, GuiBridge, ()>(
@@ -953,6 +1049,7 @@ impl<T: ParamIdExt + 'static> crate::common::clap_harness::SharedBase for Shared
         if let Some(data) = bus_data {
             self.set_own_slot(data.slot_index());
         }
+        self.refresh_track_info();
     }
 }
 
@@ -1624,6 +1721,17 @@ fn clap_gui_extension_enabled() -> bool {
     }
 }
 
+unsafe extern "C-unwind" fn plugin_track_info_changed(plugin: *const clap_plugin) {
+    if plugin.is_null() {
+        return;
+    }
+    unsafe { instance(plugin) }.shared.refresh_track_info();
+}
+
+static TRACK_INFO_EXT: clap_pluginrack_info = clap_pluginrack_info {
+    changed: Some(plugin_track_info_changed),
+};
+
 unsafe extern "C-unwind" fn plugin_get_extension(
     _plugin: *const clap_plugin,
     id: *const c_char,
@@ -1639,6 +1747,8 @@ unsafe extern "C-unwind" fn plugin_get_extension(
         &raw const TAIL_EXT as *const _ as *const c_void
     } else if id == CLAP_EXT_LATENCY {
         &raw const LATENCY_EXT as *const _ as *const c_void
+    } else if id == CLAP_EXT_TRACK_INFO || id == CLAP_EXT_TRACK_INFO_COMPAT {
+        &raw const TRACK_INFO_EXT as *const _ as *const c_void
     } else if id == CLAP_EXT_GUI {
         if clap_gui_extension_enabled() {
             &raw const GUI_EXT as *const _ as *const c_void
@@ -1667,8 +1777,15 @@ unsafe fn create_plugin_impl(
         .with_fft(bus::FftData::default())
         .with_bands(bus::EqBands::default());
     let instance = Box::new(Instance::new_with_shared_and_bus(
-        host, PORTS, shared, bus_data,
+        host,
+        PORTS,
+        shared.clone(),
+        bus_data,
     ));
+    let parameters = parameter_snapshot(&shared);
+    bus::write_eq_parameters(shared.own_slot(), &parameters);
+    bus::write_eq_commands(shared.own_slot(), &parameters);
+    publish_levels(&shared);
     let plugin = Box::new(clap_plugin {
         desc: &raw const DESCRIPTOR.0,
         plugin_data: Box::into_raw(instance).cast(),
@@ -1884,6 +2001,11 @@ impl<T: ParamIdExt> SharedState<T> {
         self.own_slot.load(Ordering::Acquire)
     }
 
+    pub fn refresh_track_info(&self) {
+        let name = host_track_name(self.host.load(Ordering::Acquire)).unwrap_or_default();
+        bus::update_track_name(self.own_slot(), &name);
+    }
+
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate.load(Ordering::Acquire) as f32
     }
@@ -2090,6 +2212,10 @@ impl<T: ParamIdExt> SharedState<T> {
             .get(band)
             .map(|slot| slot.load(Ordering::Relaxed))
             .unwrap_or(0.0)
+    }
+
+    pub fn get_dyn_visual_band(&self) -> u32 {
+        self.dyn_visual_band.load(Ordering::Acquire)
     }
 
     pub fn set_dyn_visual_band(&self, band: Option<usize>) {
@@ -2422,6 +2548,55 @@ impl crate::common::clap_harness::GuiHooks<SharedState<ParamId>> for GuiBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static TEST_HOST_TRACK_INFO: clap_hostrack_info = clap_hostrack_info {
+        get: Some(test_host_track_info_get),
+    };
+
+    unsafe extern "C-unwind" fn test_host_track_info_get(
+        _host: *const clap_host,
+        info: *mut clap_track_info,
+    ) -> bool {
+        unsafe {
+            (*info).flags = u64::from(CLAP_TRACK_INFO_HAS_TRACK_NAME);
+            let name = b"Guitar\0";
+            std::ptr::copy_nonoverlapping(
+                name.as_ptr().cast(),
+                (*info).name.as_mut_ptr(),
+                name.len(),
+            );
+        }
+        true
+    }
+
+    unsafe extern "C-unwind" fn test_host_get_extension(
+        _host: *const clap_host,
+        id: *const c_char,
+    ) -> *const c_void {
+        let id = unsafe { CStr::from_ptr(id) };
+        if id == CLAP_EXT_TRACK_INFO || id == CLAP_EXT_TRACK_INFO_COMPAT {
+            &raw const TEST_HOST_TRACK_INFO as *const _ as *const c_void
+        } else {
+            null()
+        }
+    }
+
+    #[test]
+    fn track_name_comes_from_clap_track_info() {
+        let host = clap_host {
+            clap_version: CLAP_VERSION,
+            host_data: null_mut(),
+            name: null(),
+            vendor: null(),
+            url: null(),
+            version: null(),
+            get_extension: Some(test_host_get_extension),
+            request_restart: None,
+            request_process: None,
+            request_callback: None,
+        };
+        assert_eq!(host_track_name(&host).as_deref(), Some("Guitar"));
+    }
 
     #[test]
     fn apply_param_id_handles_all_param_ids() {
