@@ -42,6 +42,7 @@ pub enum Message {
     SelectInstance(u32),
     SelectInstanceBand(u32, usize),
     CreateBand(u32, f32, f32),
+    DeleteBand(u32),
     SetEqBandFreqGain(u32, usize, f32, f32),
     SetEqParam(u32, usize, f32),
     DragCompressorCurve(u32, usize, CompressorCurveKind, f32),
@@ -514,6 +515,59 @@ impl InstanceState {
         }
     }
 
+    fn delete_compressor_band(&mut self, slot: u32) {
+        self.ensure_selected(slot);
+        if self.selected_type != PluginType::Compressor {
+            return;
+        }
+        let band_count = self
+            .value(compressor::params::ParamId::BandCount.as_index())
+            .round()
+            .clamp(1.0, compressor::dsp::MAX_BANDS as f64) as usize;
+        if band_count <= 1 {
+            return;
+        }
+        let deleted = self.band.min(band_count - 1);
+        let new_count = band_count - 1;
+        let mut splits: Vec<f32> = (0..band_count - 1)
+            .map(|index| self.value(compressor::params::ParamId::split(index).as_index()) as f32)
+            .collect();
+        splits.sort_by(f32::total_cmp);
+        if deleted < splits.len() {
+            splits.remove(deleted);
+        } else {
+            splits.pop();
+        }
+        let mut changes: Vec<(usize, f32)> = splits
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(index, split)| (compressor::params::ParamId::split(index).as_index(), split))
+            .collect();
+        for band in deleted..new_count {
+            let source = band + 1;
+            for (index, id) in compressor::gui::band_param_ids(band)
+                .into_iter()
+                .enumerate()
+            {
+                let value = if source < band_count {
+                    self.value(compressor::gui::band_param_ids(source)[index].as_index()) as f32
+                } else {
+                    definition(PluginType::Compressor, id.as_index()).default
+                };
+                changes.push((id.as_index(), value));
+            }
+        }
+        changes.push((
+            compressor::params::ParamId::BandCount.as_index(),
+            new_count as f32,
+        ));
+        for (index, value) in changes {
+            self.set_value(index, value);
+        }
+        self.band = deleted.min(new_count - 1);
+    }
+
     fn apply_eq_match(&mut self) {
         if self.selected_type != PluginType::Eq {
             return;
@@ -633,6 +687,29 @@ fn compressor_curve_points(
     })
 }
 
+fn resample_spectrum(source: &[f32], output: &mut [f32]) {
+    let Some((&first, rest)) = source.split_first() else {
+        return;
+    };
+    if rest.is_empty() {
+        output.fill(first);
+        return;
+    }
+    if output.len() < 2 {
+        output.fill(first);
+        return;
+    }
+
+    let scale = (source.len() - 1) as f32 / (output.len() - 1) as f32;
+    for (index, bin) in output.iter_mut().enumerate() {
+        let position = index as f32 * scale;
+        let lower = position as usize;
+        let upper = (lower + 1).min(source.len() - 1);
+        let fraction = position - lower as f32;
+        *bin = source[lower] + (source[upper] - source[lower]) * fraction;
+    }
+}
+
 fn instance_card(state: &InstanceState, data: &PluginSharedData) -> InstanceCard {
     let mut spectrum = Box::new([[-90.0; 1024]; 2]);
     if let Some(slot) = data.fft_slot() {
@@ -640,11 +717,7 @@ fn instance_card(state: &InstanceState, data: &PluginSharedData) -> InstanceCard
         if slot.read(&mut fft) {
             let count = fft.valid_bins.min(fft.bins.len());
             if count > 0 {
-                let output_bins = spectrum[0].len();
-                for (index, bin) in spectrum[0].iter_mut().enumerate() {
-                    let source = index * (count - 1) / (output_bins - 1);
-                    *bin = fft.bins[source];
-                }
+                resample_spectrum(&fft.bins[..count], &mut spectrum[0]);
             }
         }
     }
@@ -911,9 +984,9 @@ fn instance_card_view(
             PluginType::Eq => graph.on_double_click(move |freq, db| {
                 Message::CreateBand(slot, freq, db.clamp(-24.0, 24.0))
             }),
-            PluginType::Compressor => {
-                graph.on_double_click(move |freq, _db| Message::CreateBand(slot, freq, 0.0))
-            }
+            PluginType::Compressor => graph
+                .on_double_click(move |freq, _db| Message::CreateBand(slot, freq, 0.0))
+                .on_delete(Message::DeleteBand(slot)),
             _ => graph,
         }
         .view_fill()
@@ -1765,6 +1838,7 @@ pub fn update(state: &mut InstanceState, message: Message) {
             state.band = band;
         }
         Message::CreateBand(slot, freq, gain) => state.create_band(slot, freq, gain),
+        Message::DeleteBand(slot) => state.delete_compressor_band(slot),
         Message::SetEqBandFreqGain(slot, band, freq, gain) => {
             state.set_eq_band_freq_gain(slot, band, freq, gain);
         }
@@ -1969,6 +2043,42 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_compressor_instance_band_updates_crossovers_and_settings() {
+        let mut state = InstanceState::new(u32::MAX, PluginType::Compressor);
+        for (id, value) in [
+            (compressor::params::ParamId::BandCount, 3.0),
+            (compressor::params::ParamId::Split1, 200.0),
+            (compressor::params::ParamId::Split2, 500.0),
+            (compressor::params::ParamId::B1Threshold, -10.0),
+            (compressor::params::ParamId::B2Threshold, -20.0),
+            (compressor::params::ParamId::B3Threshold, -30.0),
+        ] {
+            update(&mut state, Message::SetParam(id.as_index(), value));
+        }
+        update(&mut state, Message::SelectBand(0));
+
+        update(&mut state, Message::DeleteBand(u32::MAX));
+
+        assert_eq!(
+            state.value(compressor::params::ParamId::BandCount.as_index()),
+            2.0
+        );
+        assert_eq!(
+            state.value(compressor::params::ParamId::Split1.as_index()),
+            500.0
+        );
+        assert_eq!(
+            state.value(compressor::params::ParamId::B1Threshold.as_index()),
+            -20.0
+        );
+        assert_eq!(
+            state.value(compressor::params::ParamId::B2Threshold.as_index()),
+            -30.0
+        );
+        assert_eq!(state.band(), 0);
+    }
+
+    #[test]
     fn compressor_curve_callbacks_select_the_band_under_the_cursor() {
         let curve = compressor_curve(
             9,
@@ -2013,6 +2123,13 @@ mod tests {
         assert_eq!(points.threshold.len(), 192);
         assert!((points.threshold[0].1 + 12.0).abs() < 0.01);
         assert!((points.threshold[191].1 + 20.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn instance_spectrum_resampling_interpolates_between_fft_bins() {
+        let mut output = [0.0; 5];
+        resample_spectrum(&[-60.0, -30.0, 0.0], &mut output);
+        assert_eq!(output, [-60.0, -45.0, -30.0, -15.0, 0.0]);
     }
 
     #[test]

@@ -120,6 +120,7 @@ pub enum Message {
     DragGainBand(usize, f32),
     ReleaseGainBand(usize),
     CreateBand(f32),
+    DeleteBand,
     ReleaseParam(ParamId),
     Instances(instances::Message),
     ToggleInstances,
@@ -192,6 +193,18 @@ fn select_band(state: &mut State, band: usize) {
     let band = band.min(active_band_count(&state.shared).saturating_sub(1));
     state.selected_band = Some(band);
     state.instances.set_band(band);
+}
+
+fn apply_param_transaction(state: &State, changes: &[(ParamId, f64)]) {
+    for &(id, _) in changes {
+        state.shared.mark_gesture_begin_pending(id);
+    }
+    for &(id, value) in changes {
+        state.shared.set_param_outbound_only(id, value);
+    }
+    for &(id, _) in changes {
+        state.shared.mark_gesture_end_pending(id);
+    }
 }
 
 fn update(state: &mut State, message: Message) -> Task<Message> {
@@ -328,22 +341,17 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 let mut splits = active_splits(&state.shared);
                 splits.push(freq.clamp(20.0, 20_000.0));
                 splits.sort_by(|a, b| a.total_cmp(b));
-                for (index, split) in splits.iter().copied().enumerate() {
-                    let id = split_param_for_index(index);
-                    state.shared.set_param_outbound_only(id, f64::from(split));
-                    state.shared.mark_gesture_begin_pending(id);
-                    state.shared.mark_gesture_end_pending(id);
-                }
-                state
-                    .shared
-                    .set_param_outbound_only(ParamId::BandCount, (band_count + 1) as f64);
-                state.shared.mark_gesture_begin_pending(ParamId::BandCount);
-                state.shared.mark_gesture_end_pending(ParamId::BandCount);
+                let mut changes: Vec<(ParamId, f64)> = splits
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, split)| (split_param_for_index(index), f64::from(split)))
+                    .collect();
+                changes.push((ParamId::BandCount, (band_count + 1) as f64));
                 if band_count + 1 > 4 {
-                    state.shared.set_param_outbound_only(ParamId::Topology, 1.0);
-                    state.shared.mark_gesture_begin_pending(ParamId::Topology);
-                    state.shared.mark_gesture_end_pending(ParamId::Topology);
+                    changes.push((ParamId::Topology, 1.0));
                 }
+                apply_param_transaction(state, &changes);
                 let selected = splits
                     .iter()
                     .position(|split| (*split - freq).abs() < 1.0)
@@ -353,7 +361,50 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 select_band(state, selected);
             }
         }
+        Message::DeleteBand => {
+            let band_count = active_band_count(&state.shared);
+            if band_count > 1 {
+                let deleted = state.selected_band.unwrap_or(0).min(band_count - 1);
+                let new_count = band_count - 1;
+                let mut splits = active_splits(&state.shared);
+                if deleted < splits.len() {
+                    splits.remove(deleted);
+                } else {
+                    splits.pop();
+                }
+                let mut changes: Vec<(ParamId, f64)> = splits
+                    .iter()
+                    .copied()
+                    .enumerate()
+                    .map(|(index, split)| (split_param_for_index(index), f64::from(split)))
+                    .collect();
+                for band in deleted..new_count {
+                    let source = band + 1;
+                    for (index, id) in band_param_ids(band).into_iter().enumerate() {
+                        let value = if source < band_count {
+                            state.shared.params.get(band_param_ids(source)[index])
+                        } else {
+                            PARAMS[id.as_index()].default
+                        };
+                        changes.push((id, value));
+                    }
+                }
+                changes.push((ParamId::BandCount, new_count as f64));
+                apply_param_transaction(state, &changes);
+                state.gain_reduction_db.resize(new_count, 0.0);
+                select_band(state, deleted.min(new_count - 1));
+            }
+        }
         Message::Instances(message) => {
+            if let instances::Message::DeleteBand(slot) = &message
+                && *slot == state.shared.own_slot()
+            {
+                let task = update(state, Message::DeleteBand);
+                state
+                    .instances
+                    .sync_own_parameters(remote::parameter_snapshot(state.shared.as_ref()));
+                return task;
+            }
             if let instances::Message::CreateBand(slot, freq, _) = &message
                 && *slot == state.shared.own_slot()
             {
@@ -525,6 +576,7 @@ fn view(state: &State) -> Element<'_, Message> {
     .with_display_range(state.instances.display_range_db())
     .with_gain_reduction(state.gain_reduction_db.clone())
     .on_double_click(|freq, _db| Message::CreateBand(freq))
+    .on_delete(Message::DeleteBand)
     .view_fill();
 
     if !state.eq_band_freqs.is_empty() {
@@ -647,6 +699,18 @@ fn range_param_for_band(band: usize) -> ParamId {
 
 fn makeup_param_for_band(band: usize) -> ParamId {
     makeup_param_ids()[band.min(MAX_BANDS - 1)]
+}
+
+pub(crate) fn band_param_ids(band: usize) -> [ParamId; 7] {
+    [
+        threshold_param_for_band(band),
+        range_param_for_band(band),
+        makeup_param_for_band(band),
+        ParamId::band_ratio(band),
+        ParamId::band_attack(band),
+        ParamId::band_release(band),
+        ParamId::band_knee(band),
+    ]
 }
 
 pub(crate) struct ThresholdCurveParams {
@@ -1382,6 +1446,46 @@ mod tests {
         let _ = update(&mut state, Message::UiTick);
         assert_eq!(state.instances.value(ParamId::BandCount.as_index()), 2.0);
         assert_eq!(state.instances.value(ParamId::Split1.as_index()), 400.0);
+    }
+
+    #[test]
+    fn delete_band_removes_its_split_and_shifts_remaining_band_settings() {
+        let shared = Arc::new(SharedState::default());
+        for (id, value) in [
+            (ParamId::BandCount, 3.0),
+            (ParamId::Split1, 200.0),
+            (ParamId::Split2, 500.0),
+            (ParamId::B1Threshold, -10.0),
+            (ParamId::B2Threshold, -20.0),
+            (ParamId::B3Threshold, -30.0),
+            (ParamId::B2Ratio, 6.0),
+            (ParamId::B3Ratio, 8.0),
+        ] {
+            shared.set_param_outbound_only(id, value);
+        }
+        let (mut state, _task) = init(shared.clone());
+        let _ = update(&mut state, Message::SelectThresholdBand(0));
+
+        let _ = update(&mut state, Message::DeleteBand);
+
+        assert_eq!(active_band_count(&shared), 2);
+        assert_eq!(active_splits(&shared), vec![500.0]);
+        assert_eq!(shared.params.get(ParamId::B1Threshold), -20.0);
+        assert_eq!(shared.params.get(ParamId::B2Threshold), -30.0);
+        assert_eq!(shared.params.get(ParamId::B1Ratio), 6.0);
+        assert_eq!(shared.params.get(ParamId::B2Ratio), 8.0);
+        assert_eq!(state.selected_band, Some(0));
+    }
+
+    #[test]
+    fn deleting_the_last_compressor_band_keeps_one_band() {
+        let shared = Arc::new(SharedState::default());
+        let (mut state, _task) = init(shared.clone());
+
+        let _ = update(&mut state, Message::DeleteBand);
+
+        assert_eq!(active_band_count(&shared), 1);
+        assert_eq!(state.selected_band, Some(0));
     }
 
     #[test]
