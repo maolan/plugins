@@ -1056,6 +1056,7 @@ fn response_canvas(state: &State) -> EqResponseCanvas {
     let band_dyn_threshold = std::array::from_fn(|i| p(ParamId::para_dyn_threshold(i)));
 
     EqResponseCanvas {
+        collisions: Default::default(),
         bands,
         selection: state.selection.clone(),
         sketch_mode: state.sketch_mode,
@@ -1112,6 +1113,7 @@ pub(crate) fn passive_response_canvas(
     let band_dyn_threshold = std::array::from_fn(|i| p(ParamId::para_dyn_threshold(i)));
 
     EqResponseCanvas {
+        collisions: Default::default(),
         bands,
         selection: HashSet::new(),
         sketch_mode: false,
@@ -1233,6 +1235,7 @@ type BandView = (usize, f32, f32, f32, bool, u8, u8, u8);
 
 #[derive(Clone)]
 pub(crate) struct EqResponseCanvas {
+    pub(crate) collisions: crate::common::spectrum::Collisions,
     bands: Vec<BandView>,
     selection: HashSet<usize>,
     sketch_mode: bool,
@@ -1290,6 +1293,22 @@ impl EqResponseCanvas {
     fn bin_freq(&self, bin: usize) -> f32 {
         let t = bin as f32 / (SPECTRUM_BINS.saturating_sub(1).max(1) as f32);
         Self::F_MIN * (Self::F_MAX / Self::F_MIN).powf(t)
+    }
+
+    pub(crate) fn collision_spectrum(&self) -> ([f32; SPECTRUM_BINS], f32) {
+        let zero = crate::common::spectrum::spectrum_zero_db(
+            self.display_range_db,
+            (Self::SPECTRUM_MIN_DB, Self::SPECTRUM_MAX_DB),
+        );
+        let bins = std::array::from_fn(|i| {
+            let db = if self.stereo {
+                self.post_spectrum_db[0][i].max(self.post_spectrum_db[1][i])
+            } else {
+                self.post_spectrum_db[0][i]
+            };
+            self.apply_tilt(db, self.bin_freq(i))
+        });
+        (bins, zero)
     }
 
     fn apply_tilt(&self, db: f32, freq: f32) -> f32 {
@@ -1808,6 +1827,7 @@ impl Program<Message> for EqResponseCanvas {
             Color::from_rgb(0.098, 0.098, 0.106),
         );
 
+        self.collisions.draw(&mut frame, local_bounds);
         let min = self.range_min();
         let max = self.range_max();
         let h_grid_db = [min, min * 0.5, 0.0, max * 0.5, max];

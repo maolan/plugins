@@ -22,9 +22,93 @@ pub const DEFAULT_SPECTRUM_BINS: usize = 192;
 pub const SPECTRUM_MIN_FREQ_HZ: f32 = 20.0;
 pub const SPECTRUM_MAX_FREQ_HZ: f32 = 20_000.0;
 
+#[derive(Clone, Default)]
+pub(crate) struct Collisions(Option<Arc<[f32]>>);
+
+impl Collisions {
+    #[cfg(test)]
+    pub(crate) fn intensity(&self, bin: usize) -> f32 {
+        self.0.as_ref().map_or(0.0, |levels| levels[bin])
+    }
+
+    pub(crate) fn new(intensity: &[f32]) -> Self {
+        if intensity.iter().any(|&x| x > 0.0) {
+            Self(Some(intensity.into()))
+        } else {
+            Self::default()
+        }
+    }
+
+    pub(crate) fn draw(&self, frame: &mut Frame, bounds: Rectangle) {
+        let Some(levels) = &self.0 else { return };
+        if levels.len() < 2 || bounds.width <= 0.0 {
+            return;
+        }
+        let step = bounds.width / (levels.len() - 1) as f32;
+        let red = |alpha| Color::from_rgba(1.0, 0.025, 0.04, alpha);
+        for (i, pair) in levels.windows(2).enumerate() {
+            let [a, b] = [pair[0], pair[1]];
+            if a == 0.0 && b == 0.0 {
+                continue;
+            }
+            let left = i as f32 * step;
+            let right = (i + 1) as f32 * step;
+            let start = Point::new(left, 0.0);
+            let mut gradient = canvas_module::gradient::Linear::new(start, Point::new(right, 0.0));
+            // Sample the rounded curve across the full distance between bin centers.
+            for stop in 0..=6 {
+                let t = stop as f32 / 6.0;
+                gradient = gradient.add_stop(t, red(collision_curve(levels, i, t)));
+            }
+            frame.fill_rectangle(
+                start,
+                maolan_baseview::iced::Size::new(right - left, bounds.height),
+                gradient,
+            );
+        }
+    }
+}
+
+// Cubic Hermite interpolation with flat tangents at peaks and silent bins.
+// The harmonic mean keeps the curve between adjacent opacity values.
+fn collision_curve(levels: &[f32], i: usize, t: f32) -> f32 {
+    let slope = |j: usize| {
+        let before = levels[j] - levels[j.saturating_sub(1)];
+        let after = levels[(j + 1).min(levels.len() - 1)] - levels[j];
+        if before * after > 0.0 {
+            2.0 * before * after / (before + after)
+        } else {
+            0.0
+        }
+    };
+    let u = 1.0 - t;
+    let a = levels[i];
+    let b = levels[i + 1];
+    (a + (b - a) * t * t * (3.0 - 2.0 * t) + u * t * (u * slope(i) - t * slope(i + 1)))
+        .clamp(a.min(b), a.max(b))
+}
+
+#[test]
+fn isolated_collision_fades_to_neighboring_bin_centers() {
+    let levels = [0.0, 0.25, 0.0, 0.0];
+    assert_eq!(collision_curve(&levels, 0, 1.0), 0.25);
+    assert_eq!(collision_curve(&levels, 1, 0.5), 0.125);
+    let tail = collision_curve(&levels, 1, 0.75);
+    assert!(tail > 0.0 && tail < 0.0625);
+    assert_eq!(tail, collision_curve(&levels, 0, 0.25));
+    assert_eq!(collision_curve(&levels, 1, 1.0), 0.0);
+    assert_eq!(collision_curve(&levels, 2, 0.5), 0.0);
+}
+
 pub fn display_range_bounds(range_db: f32) -> (f32, f32) {
     let max = range_db.clamp(1.5, 30.0);
     (-max * 1.75, max)
+}
+
+// The spectrum and the editable curve share a canvas but have different dB scales.
+pub(crate) fn spectrum_zero_db(range: f32, (low, high): (f32, f32)) -> f32 {
+    let (min, max) = display_range_bounds(range);
+    high - (high - low) * max / (max - min)
 }
 
 pub fn freq_to_x(freq: f32, bounds: Rectangle) -> f32 {
@@ -246,6 +330,7 @@ impl<Message: Clone> Clone for SpectrumThresholdCurve<Message> {
 
 #[derive(Clone)]
 pub struct SpectralAnalyzerWidget<Message, const BINS: usize> {
+    pub(crate) collisions: Collisions,
     pub bins_db: [[f32; BINS]; 2],
     pub stereo: bool,
     pub display_range_db: f32,
@@ -267,6 +352,7 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
 
     pub fn new(bins_db: [[f32; BINS]; 2], stereo: bool) -> Self {
         Self {
+            collisions: Collisions::default(),
             bins_db,
             stereo,
             display_range_db: Self::DEFAULT_DISPLAY_RANGE_DB,
@@ -885,6 +971,7 @@ impl<Message: Clone + 'static, const BINS: usize> Program<Message>
             Color::from_rgb(0.098, 0.098, 0.106),
         );
 
+        self.collisions.draw(&mut frame, local_bounds);
         let min = self.min_db();
         let max = self.max_db();
         for db in [min, min * 0.5, 0.0, max * 0.5, max] {
