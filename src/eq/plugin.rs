@@ -1231,31 +1231,34 @@ fn emit_pending_param_events_to_host(
     }
 
     let mut failed = vec![0_u32; pending.len()];
-    for id in ParamId::all() {
-        let idx = id.as_index();
-        let word = idx / 32;
-        let bit = 1_u32 << (idx % 32);
-        if pending_begin[word] & bit != 0 {
-            let begin = ParamGesture::begin(ClapId::from(id as u16));
-            if out_events.try_push(begin).is_err() {
-                failed[word] |= bit;
-            }
-        }
-
-        if pending[word] & bit != 0 {
-            let event_builder = ParamValue::build()
-                .param_id(ClapId::from(id as u16))
-                .value(shared.take_pending_param_value_or_current(id));
-            let event = event_builder.event();
-            if out_events.try_push(event).is_err() {
-                failed[word] |= bit;
-            }
-        }
-
-        if pending_end[word] & bit != 0 {
-            let end = ParamGesture::end(ClapId::from(id as u16));
-            if out_events.try_push(end).is_err() {
-                failed[word] |= bit;
+    for phase in 0..3 {
+        for id in ParamId::all() {
+            let idx = id.as_index();
+            let word = idx / 32;
+            let bit = 1_u32 << (idx % 32);
+            match phase {
+                0 if pending_begin[word] & bit != 0 => {
+                    let begin = ParamGesture::begin(ClapId::from(id as u16));
+                    if out_events.try_push(begin).is_err() {
+                        failed[word] |= bit;
+                    }
+                }
+                1 if pending[word] & bit != 0 => {
+                    let event_builder = ParamValue::build()
+                        .param_id(ClapId::from(id as u16))
+                        .value(shared.take_pending_param_value_or_current(id));
+                    let event = event_builder.event();
+                    if out_events.try_push(event).is_err() {
+                        failed[word] |= bit;
+                    }
+                }
+                2 if pending_end[word] & bit != 0 => {
+                    let end = ParamGesture::end(ClapId::from(id as u16));
+                    if out_events.try_push(end).is_err() {
+                        failed[word] |= bit;
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -2039,6 +2042,7 @@ impl<T: ParamIdExt> SharedState<T> {
         let word = idx / 32;
         let bit = 1_u32 << (idx % 32);
         self.pending_param_notifications[word].fetch_or(bit, Ordering::AcqRel);
+        self.request_flush();
     }
 
     pub fn mark_gesture_begin_pending(&self, id: T) {
@@ -2058,6 +2062,8 @@ impl<T: ParamIdExt> SharedState<T> {
         self.pending_gesture_end[word].fetch_or(bit, Ordering::AcqRel);
         self.active_gesture_bits[word].fetch_and(!bit, Ordering::AcqRel);
         self.decrement_gesture_count();
+        // The host may have flushed the final value before mouse release.
+        self.request_flush();
     }
 
     pub fn set_gesture_active(&self, id: T, active: bool) {

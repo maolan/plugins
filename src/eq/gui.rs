@@ -354,6 +354,22 @@ impl State {
         }
     }
 
+    fn apply_active_param_transaction(&mut self, changes: &[(ParamId, f64)]) {
+        for &(id, _) in changes {
+            self.active_gesture_begin(id);
+        }
+        for &(id, value) in changes {
+            self.set_active_param(id, value);
+            if self.active_is_own() {
+                self.shared.mark_param_notification_pending(id);
+            }
+        }
+        for &(id, _) in changes {
+            self.active_gesture_end(id);
+        }
+        self.active_mark_dirty();
+    }
+
     fn active_listen_band(&self) -> u32 {
         if self.active_is_own() {
             self.shared.get_listen_band()
@@ -656,12 +672,14 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     } else {
                         1.0 + (gain.abs() / 24.0) * 9.0
                     };
-                    state.set_active_param(oid, 1.0);
-                    state.set_active_param(fid, freq as f64);
-                    state.set_active_param(gid, gain as f64);
-                    state.set_active_param(qid, q as f64);
-                    state.set_active_param(tid, 1.0);
-                    state.set_active_param(did, 0.0);
+                    state.apply_active_param_transaction(&[
+                        (oid, 1.0),
+                        (fid, freq as f64),
+                        (gid, gain as f64),
+                        (qid, q as f64),
+                        (tid, 1.0),
+                        (did, 0.0),
+                    ]);
                     state.selected_band = Some(i);
                     state.instances.set_band(i);
                     state.selection.clear();
@@ -669,7 +687,6 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     break;
                 }
             }
-            state.active_mark_dirty();
         }
         Message::SelectBand(index) => {
             state.selected_band = Some(index);
@@ -715,18 +732,18 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             state.selection.clear();
         }
         Message::DeleteBand => {
-            if state.selection.is_empty() {
-                if let Some(sb) = state.selected_band {
-                    state.set_active_param(ParamId::para_on(sb), 0.0);
-                }
+            let bands: Vec<usize> = if state.selection.is_empty() {
+                state.selected_band.into_iter().collect()
             } else {
-                for band in state.selection.iter().copied().collect::<Vec<_>>() {
-                    state.set_active_param(ParamId::para_on(band), 0.0);
-                }
-            }
+                state.selection.iter().copied().collect()
+            };
+            let changes: Vec<(ParamId, f64)> = bands
+                .into_iter()
+                .map(|band| (ParamId::para_on(band), 0.0))
+                .collect();
+            state.apply_active_param_transaction(&changes);
             state.selected_band = None;
             state.selection.clear();
-            state.active_mark_dirty();
         }
         Message::ToggleSketchMode => {
             state.sketch_mode = !state.sketch_mode;
@@ -3258,6 +3275,57 @@ mod tests {
         let _ = update(&mut state, Message::UiTick);
         assert_eq!(state.instances.value(ParamId::para_on(0).as_index()), 1.0);
         assert_eq!(state.instances.value(ParamId::para_gain(0).as_index()), 6.0);
+    }
+
+    #[test]
+    fn band_create_and_delete_notify_the_host() {
+        let shared = Arc::new(SharedState::new(
+            ParamStore::new(&PARAMS),
+            std::ptr::null(),
+            2,
+        ));
+        let (mut state, _task) = init(shared.clone());
+
+        let _ = update(&mut state, Message::CreateBand(1_000.0, 6.0));
+
+        let begins = shared.take_pending_gesture_begin_bits();
+        let ends = shared.take_pending_gesture_end_bits();
+        for id in [
+            ParamId::para_on(0),
+            ParamId::para_freq(0),
+            ParamId::para_gain(0),
+            ParamId::para_q(0),
+            ParamId::para_type(0),
+            ParamId::para_dyn(0),
+        ] {
+            let index = id.as_index();
+            let bit = 1_u32 << (index % 32);
+            assert_ne!(begins[index / 32] & bit, 0, "missing begin for {id:?}");
+            assert_ne!(ends[index / 32] & bit, 0, "missing end for {id:?}");
+            assert_ne!(
+                shared.pending_param_notifications[index / 32].load(Ordering::Acquire) & bit,
+                0,
+                "missing value notification for {id:?}"
+            );
+        }
+
+        for pending in &shared.pending_param_notifications {
+            pending.store(0, Ordering::Release);
+        }
+        let _ = update(&mut state, Message::DeleteBand);
+
+        assert!(!shared.params.get_bool(ParamId::para_on(0)));
+        let index = ParamId::para_on(0).as_index();
+        let bit = 1_u32 << (index % 32);
+        assert_ne!(
+            shared.take_pending_gesture_begin_bits()[index / 32] & bit,
+            0
+        );
+        assert_ne!(shared.take_pending_gesture_end_bits()[index / 32] & bit, 0);
+        assert_ne!(
+            shared.pending_param_notifications[index / 32].load(Ordering::Acquire) & bit,
+            0
+        );
     }
 
     #[test]

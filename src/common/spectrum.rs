@@ -257,6 +257,7 @@ pub struct SpectralAnalyzerWidget<Message, const BINS: usize> {
     pub threshold_curves: Vec<SpectrumThresholdCurve<Message>>,
     pub gain_reduction_db: Vec<f32>,
     pub on_double_click: Option<Arc<dyn Fn(f32, f32) -> Message + Send + Sync>>,
+    pub on_delete: Option<Message>,
 }
 
 impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message, BINS> {
@@ -277,6 +278,7 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
             threshold_curves: Vec::new(),
             gain_reduction_db: Vec::new(),
             on_double_click: None,
+            on_delete: None,
         }
     }
 
@@ -333,6 +335,11 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
         on_double_click: impl Fn(f32, f32) -> Message + Send + Sync + 'static,
     ) -> Self {
         self.on_double_click = Some(Arc::new(on_double_click));
+        self
+    }
+
+    pub fn on_delete(mut self, message: Message) -> Self {
+        self.on_delete = Some(message);
         self
     }
 
@@ -593,6 +600,16 @@ impl<Message: Clone + 'static, const BINS: usize> Program<Message>
                 state.modifiers = *modifiers;
                 None
             }
+            Event::Keyboard(maolan_baseview::iced::keyboard::Event::KeyPressed {
+                key:
+                    maolan_baseview::iced::keyboard::Key::Named(
+                        maolan_baseview::iced::keyboard::key::Named::Delete,
+                    ),
+                ..
+            }) => self
+                .on_delete
+                .clone()
+                .map(|message| CanvasAction::publish(message).and_capture()),
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
                 if !(cfg!(target_os = "macos")
                     && (state.modifiers.alt() || state.modifiers.control())) =>

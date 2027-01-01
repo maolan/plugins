@@ -161,6 +161,23 @@ fn host_callbacks_reach_the_host() {
     );
 }
 
+#[test]
+fn eq_parameter_notifications_request_a_host_flush() {
+    let params = ParamStore::new(&PARAMS);
+    let host = mock_host();
+    let shared = SharedState::<ParamId>::new(params, &raw const host, 2);
+    let before = FLUSH_CALLS.load(Ordering::SeqCst);
+
+    shared.mark_gesture_begin_pending(ParamId::Para1On);
+    shared.mark_param_notification_pending(ParamId::Para1On);
+    assert!(FLUSH_CALLS.load(Ordering::SeqCst) > before);
+
+    let before = FLUSH_CALLS.load(Ordering::SeqCst);
+    shared.mark_gesture_end_pending(ParamId::Para1On);
+
+    assert!(FLUSH_CALLS.load(Ordering::SeqCst) > before);
+}
+
 /// Session-state versioning sanity: the latency helper is exercised against
 /// the same SharedState construction path used above.
 #[test]

@@ -136,29 +136,34 @@ pub fn emit_pending_param_events_to_host<P: ClapParamId, S: SharedStateExt<P>>(
     let mut failed_begin = [0_u64; PARAM_WORDS];
     let mut failed_values = [0_u64; PARAM_WORDS];
     let mut failed_end = [0_u64; PARAM_WORDS];
-    for id in (0..P::COUNT).filter_map(|i| P::from_raw(i as u32)) {
-        let index = id.as_index();
-        let word = index / 64;
-        let bit = 1_u64 << (index % 64);
-        if pending_begin[word] & bit != 0 {
-            let begin = ParamGesture::begin(ClapId::from(index as u16));
-            if out_events.try_push(begin).is_err() {
-                failed_begin[word] |= bit;
-            }
-        }
-        if pending_values[word] & bit != 0 {
-            let event_builder = ParamValue::build()
-                .param_id(ClapId::from(index as u16))
-                .value(shared.params_get(id));
-            let event = event_builder.event();
-            if out_events.try_push(event).is_err() {
-                failed_values[word] |= bit;
-            }
-        }
-        if pending_end[word] & bit != 0 {
-            let end = ParamGesture::end(ClapId::from(index as u16));
-            if out_events.try_push(end).is_err() {
-                failed_end[word] |= bit;
+    for phase in 0..3 {
+        for id in (0..P::COUNT).filter_map(|i| P::from_raw(i as u32)) {
+            let index = id.as_index();
+            let word = index / 64;
+            let bit = 1_u64 << (index % 64);
+            match phase {
+                0 if pending_begin[word] & bit != 0 => {
+                    let begin = ParamGesture::begin(ClapId::from(index as u16));
+                    if out_events.try_push(begin).is_err() {
+                        failed_begin[word] |= bit;
+                    }
+                }
+                1 if pending_values[word] & bit != 0 => {
+                    let event_builder = ParamValue::build()
+                        .param_id(ClapId::from(index as u16))
+                        .value(shared.params_get(id));
+                    let event = event_builder.event();
+                    if out_events.try_push(event).is_err() {
+                        failed_values[word] |= bit;
+                    }
+                }
+                2 if pending_end[word] & bit != 0 => {
+                    let end = ParamGesture::end(ClapId::from(index as u16));
+                    if out_events.try_push(end).is_err() {
+                        failed_end[word] |= bit;
+                    }
+                }
+                _ => {}
             }
         }
     }
