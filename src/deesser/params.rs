@@ -9,6 +9,9 @@ crate::define_params! {
         Depth = 2,
         Filter = 3,
         Monitor = 4,
+        Channels = 5,
+        InputGain = 6,
+        OutputGain = 7,
     }
     pub const PARAMS: [ParamDef] = [
         {
@@ -60,6 +63,36 @@ crate::define_params! {
             default: 0.0,
             step: 1.0,
             flags: BOOL_FLAGS,
+        }
+        {
+            id: ParamId::Channels,
+            name: "Channels",
+            module: "Global",
+            min: 1.0,
+            max: 2.0,
+            default: 2.0,
+            step: 1.0,
+            flags: BOOL_FLAGS,
+        }
+        {
+            id: ParamId::InputGain,
+            name: "Input Gain",
+            module: "Gain",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
+        }
+        {
+            id: ParamId::OutputGain,
+            name: "Output Gain",
+            module: "Gain",
+            min: -90.0,
+            max: 20.0,
+            default: 0.0,
+            step: 0.1,
+            flags: AUTOMATABLE,
         }
     ];
 }

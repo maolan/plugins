@@ -258,6 +258,12 @@ fn publish_parameters(shared: &SharedState<ParamId>, revision: u64) {
     bus::write_eq_parameters(shared.own_slot(), &parameters);
 }
 
+fn publish_current_parameters(shared: &SharedState<ParamId>) {
+    let mut current = bus::EqParameters::default();
+    bus::read_eq_parameters(shared.own_slot(), &mut current);
+    publish_parameters(shared, current.revision.wrapping_add(1).max(1));
+}
+
 pub(crate) fn levels_snapshot(shared: &SharedState<ParamId>) -> bus::EqLevels {
     bus::EqLevels {
         input: shared.input_levels_db(),
@@ -1520,6 +1526,8 @@ unsafe extern "C-unwind" fn ext_state_load(
     instance.shared.sync_channels_from_params();
     instance.shared.request_audio_ports_rescan();
     instance.shared.request_latency_changed();
+    publish_current_parameters(&instance.shared);
+    publish_levels(&instance.shared);
     true
 }
 
@@ -2317,11 +2325,6 @@ impl<T: ParamIdExt> SharedState<T> {
         self.mark_dirty();
     }
 
-    pub fn set_param_outbound_only(&self, id: T, value: f64) {
-        self.params.set(id, value);
-        self.bump_params_version();
-    }
-
     pub fn take_pending_param_value_or_current(&self, id: T) -> f64 {
         let value = self.pending_param_values[id.as_index()].swap(f64::NAN, Ordering::AcqRel);
         if value.is_nan() {
@@ -2349,6 +2352,12 @@ impl<T: ParamIdExt> SharedState<T> {
 }
 
 impl SharedState<ParamId> {
+    pub fn set_param_outbound_only(&self, id: ParamId, value: f64) {
+        self.params.set(id, value);
+        self.bump_params_version();
+        publish_current_parameters(self);
+    }
+
     pub fn sync_channels_from_params(&self) {
         let channels = channel_count_from_value(self.params.get(ParamId::Channels));
         self.channels.store(channels, Ordering::Release);
@@ -2377,6 +2386,8 @@ impl crate::common::preset::PresetProvider for SharedState<ParamId> {
         self.request_audio_ports_rescan();
         self.request_latency_changed();
         self.mark_dirty();
+        publish_current_parameters(self);
+        publish_levels(self);
         Ok(())
     }
 }

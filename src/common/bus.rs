@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
-use super::slot::SeqLockSlot;
+use super::{peak_history::WAVEFORM_POINTS, slot::SeqLockSlot};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -67,7 +67,24 @@ impl Default for EqBands {
 }
 
 pub const EQ_PARAM_COUNT: usize = 526;
+pub const PLUGIN_PARAM_COUNT: usize = 268;
 pub const EQ_SPECTRUM_BINS: usize = 192;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PluginParameters {
+    pub revision: u64,
+    pub values: [f64; PLUGIN_PARAM_COUNT],
+}
+
+impl Default for PluginParameters {
+    fn default() -> Self {
+        Self {
+            revision: 0,
+            values: [0.0; PLUGIN_PARAM_COUNT],
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -127,6 +144,34 @@ impl Default for CompressorGrData {
     }
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct PeakHistoryData {
+    pub write_index: u64,
+    pub write_position: f32,
+    pub _padding: u32,
+    pub input_peaks: [[f32; WAVEFORM_POINTS]; 2],
+    pub output_peaks: [[f32; WAVEFORM_POINTS]; 2],
+    pub reduction: [[f32; WAVEFORM_POINTS]; 2],
+    pub input_levels: [f32; 2],
+    pub output_levels: [f32; 2],
+}
+
+impl Default for PeakHistoryData {
+    fn default() -> Self {
+        Self {
+            write_index: 0,
+            write_position: 0.0,
+            _padding: 0,
+            input_peaks: [[0.0; WAVEFORM_POINTS]; 2],
+            output_peaks: [[0.0; WAVEFORM_POINTS]; 2],
+            reduction: [[0.0; WAVEFORM_POINTS]; 2],
+            input_levels: [-90.0; 2],
+            output_levels: [-90.0; 2],
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PluginType {
     Eq,
@@ -141,10 +186,11 @@ pub enum PluginType {
     Kick,
     MaolanModeler,
     Synth,
+    Gate,
 }
 
 pub const BILLBOARD_MAGIC: u32 = 0x4D414F4C;
-pub const BILLBOARD_VERSION: u32 = 5;
+pub const BILLBOARD_VERSION: u32 = 7;
 pub const MAX_SLOTS: usize = 64;
 pub const TRACK_NAME_CAPACITY: usize = 128;
 
@@ -155,7 +201,7 @@ pub struct BillboardHeader {
     pub max_slots: u32,
     pub _pad1: u32,
     pub needs: AtomicU32,
-    pub _pad2: u32,
+    pub history_clients: AtomicU32,
     pub registry_version: AtomicU64,
     pub _reserved: [u8; 256 - 32],
 }
@@ -177,6 +223,9 @@ pub struct BillboardSlot {
     pub params_slot: SeqLockSlot<EqParameters>,
     pub command_slot: SeqLockSlot<EqParameters>,
     pub levels_slot: SeqLockSlot<EqLevels>,
+    pub plugin_params_slot: SeqLockSlot<PluginParameters>,
+    pub plugin_command_slot: SeqLockSlot<PluginParameters>,
+    pub history_slot: SeqLockSlot<PeakHistoryData>,
     pub track_name: [u8; TRACK_NAME_CAPACITY],
 }
 
@@ -185,7 +234,7 @@ pub const BILLBOARD_SIZE: usize =
 
 const _: () = assert!(std::mem::size_of::<BillboardHeader>() == 256);
 const _: () = assert!(std::mem::align_of::<BillboardHeader>() == 256);
-const _: () = assert!(std::mem::size_of::<BillboardSlot>() == 17920);
+const _: () = assert!(std::mem::size_of::<BillboardSlot>() == 71432);
 const _: () = assert!(std::mem::align_of::<BillboardSlot>() == 8);
 
 use std::sync::OnceLock;
@@ -211,7 +260,7 @@ pub fn default_billboard_name() -> String {
     let user = unsafe { libc::getuid() };
     #[cfg(windows)]
     let user = 0;
-    format!("/maolan-billboard-{user}")
+    format!("/maolan-billboard-v{}-{user}", BILLBOARD_VERSION)
 }
 
 pub fn init_billboard(name: &str) -> Result<(), String> {
@@ -233,7 +282,7 @@ pub fn init_billboard(name: &str) -> Result<(), String> {
                     max_slots: MAX_SLOTS as u32,
                     _pad1: 0,
                     needs: AtomicU32::new(0),
-                    _pad2: 0,
+                    history_clients: AtomicU32::new(0),
                     registry_version: AtomicU64::new(0),
                     _reserved: [0; 256 - 32],
                 },
@@ -330,10 +379,25 @@ pub fn register(id: InstanceId, mut data: PluginSharedData) -> PluginSharedData 
                 if let Some(gr) = data.gr_data {
                     slot.gr_slot.write(|g| *g = gr);
                 }
+                if data.data_mask & HAS_HISTORY != 0 {
+                    slot.history_slot
+                        .write(|history| *history = PeakHistoryData::default());
+                }
                 if data.plugin_type == PluginType::Eq {
                     slot.params_slot.write(|p| *p = EqParameters::default());
                     slot.command_slot.write(|p| *p = EqParameters::default());
                     slot.levels_slot.write(|l| *l = EqLevels::default());
+                } else if matches!(
+                    data.plugin_type,
+                    PluginType::Compressor
+                        | PluginType::Deesser
+                        | PluginType::Gate
+                        | PluginType::Limiter
+                ) {
+                    slot.plugin_params_slot
+                        .write(|p| *p = PluginParameters::default());
+                    slot.plugin_command_slot
+                        .write(|p| *p = PluginParameters::default());
                 }
 
                 slot.active.store(1, Ordering::Release);
@@ -408,6 +472,54 @@ pub fn read_eq_levels(slot_index: u32, out: &mut EqLevels) -> bool {
 pub fn write_eq_levels(slot_index: u32, levels: &EqLevels) {
     with_eq_slot(slot_index, |slot| {
         slot.levels_slot.write(|current| *current = *levels);
+    });
+}
+
+fn with_plugin_slot<T>(slot_index: u32, f: impl FnOnce(&BillboardSlot) -> T) -> Option<T> {
+    if slot_index >= MAX_SLOTS as u32 {
+        return None;
+    }
+    with_billboard(|ptr| unsafe {
+        let slot = &*slot_ptr(ptr, slot_index as usize);
+        if slot.active.load(Ordering::Acquire) == 1
+            && matches!(
+                plugin_type_from_u32(slot.plugin_type),
+                PluginType::Compressor
+                    | PluginType::Deesser
+                    | PluginType::Gate
+                    | PluginType::Limiter
+            )
+        {
+            Some(f(slot))
+        } else {
+            None
+        }
+    })
+    .flatten()
+}
+
+pub fn read_plugin_parameters(slot_index: u32, out: &mut PluginParameters) -> bool {
+    with_plugin_slot(slot_index, |slot| slot.plugin_params_slot.read(out)).unwrap_or(false)
+}
+
+pub fn write_plugin_parameters(slot_index: u32, parameters: &PluginParameters) {
+    with_plugin_slot(slot_index, |slot| {
+        slot.plugin_params_slot.write(|current| {
+            if parameters.revision >= current.revision {
+                *current = *parameters;
+            }
+        });
+    });
+}
+
+pub fn read_plugin_commands(slot_index: u32, out: &mut PluginParameters) -> bool {
+    with_plugin_slot(slot_index, |slot| slot.plugin_command_slot.read(out)).unwrap_or(false)
+}
+
+pub fn write_plugin_commands(slot_index: u32, parameters: &PluginParameters) {
+    with_plugin_slot(slot_index, |slot| {
+        slot.plugin_command_slot
+            .write(|current| *current = *parameters);
     });
 }
 
@@ -503,6 +615,7 @@ fn plugin_type_from_u32(v: u32) -> PluginType {
         9 => PluginType::Kick,
         10 => PluginType::MaolanModeler,
         11 => PluginType::Synth,
+        12 => PluginType::Gate,
         _ => PluginType::Eq,
     }
 }
@@ -510,6 +623,7 @@ fn plugin_type_from_u32(v: u32) -> PluginType {
 pub const HAS_FFT: u32 = 1;
 pub const HAS_BANDS: u32 = 2;
 pub const HAS_GR: u32 = 4;
+pub const HAS_HISTORY: u32 = 8;
 
 fn encode_track_name(name: &str) -> [u8; TRACK_NAME_CAPACITY] {
     let mut encoded = [0; TRACK_NAME_CAPACITY];
@@ -585,6 +699,11 @@ impl PluginSharedData {
         self
     }
 
+    pub fn with_history(mut self) -> Self {
+        self.data_mask |= HAS_HISTORY;
+        self
+    }
+
     pub fn fft_slot(&self) -> Option<&SeqLockSlot<FftData>> {
         if self.data_mask & HAS_FFT == 0 {
             return None;
@@ -614,38 +733,73 @@ impl PluginSharedData {
             &slot.gr_slot
         })
     }
+
+    pub fn history_slot(&self) -> Option<&SeqLockSlot<PeakHistoryData>> {
+        if self.data_mask & HAS_HISTORY == 0 {
+            return None;
+        }
+        BILLBOARD.get().map(|m| unsafe {
+            let slot = &*slot_ptr(m.as_ptr(), self.slot_index as usize);
+            &slot.history_slot
+        })
+    }
 }
 
 pub const NEED_FFT: u32 = 1;
 pub const NEED_BANDS: u32 = 2;
 pub const NEED_GR: u32 = 4;
+pub const NEED_HISTORY: u32 = 8;
 
 pub fn add_needs(mask: u32) {
     with_billboard(|ptr| unsafe {
-        header_mut(ptr).needs.fetch_or(mask, Ordering::Relaxed);
+        let header = header_mut(ptr);
+        if mask & NEED_HISTORY != 0 {
+            header.history_clients.fetch_add(1, Ordering::AcqRel);
+        }
+        let other = mask & !NEED_HISTORY;
+        if other != 0 {
+            header.needs.fetch_or(other, Ordering::Relaxed);
+        }
     });
 }
 
 pub fn remove_needs(mask: u32) {
     with_billboard(|ptr| unsafe {
-        header_mut(ptr).needs.fetch_and(!mask, Ordering::Relaxed);
+        let header = header_mut(ptr);
+        if mask & NEED_HISTORY != 0 {
+            let _ =
+                header
+                    .history_clients
+                    .try_update(Ordering::AcqRel, Ordering::Acquire, |clients| {
+                        Some(clients.saturating_sub(1))
+                    });
+        }
+        let other = mask & !NEED_HISTORY;
+        if other != 0 {
+            header.needs.fetch_and(!other, Ordering::Relaxed);
+        }
     });
 }
 
 pub fn needs(mask: u32) -> bool {
-    with_billboard(|ptr| unsafe { header_mut(ptr).needs.load(Ordering::Relaxed) & mask != 0 })
-        .unwrap_or(false)
+    with_billboard(|ptr| unsafe {
+        let header = header_mut(ptr);
+        let other = mask & !NEED_HISTORY;
+        (other != 0 && header.needs.load(Ordering::Relaxed) & other != 0)
+            || (mask & NEED_HISTORY != 0 && header.history_clients.load(Ordering::Acquire) > 0)
+    })
+    .unwrap_or(false)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::{Mutex, Once};
 
     static TEST_MUTEX: Mutex<()> = Mutex::new(());
     static TEST_INIT: Once = Once::new();
 
-    fn setup() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn setup() -> std::sync::MutexGuard<'static, ()> {
         let guard = TEST_MUTEX.lock().unwrap();
         TEST_INIT.call_once(|| {
             let name = format!("/maolan-test-billboard-{}", std::process::id());
@@ -656,10 +810,11 @@ mod tests {
         guard
     }
 
-    fn reset_billboard() {
+    pub(crate) fn reset_billboard() {
         with_billboard(|ptr| unsafe {
             let h = header_mut(ptr);
             h.needs.store(0, Ordering::Relaxed);
+            h.history_clients.store(0, Ordering::Relaxed);
             h.registry_version.store(0, Ordering::Relaxed);
             for i in 0..MAX_SLOTS {
                 let slot = &mut *slot_ptr(ptr, i);
@@ -700,6 +855,7 @@ mod tests {
             PluginType::Kick,
             PluginType::MaolanModeler,
             PluginType::Synth,
+            PluginType::Gate,
         ];
         for plugin_type in types {
             assert_eq!(plugin_type_from_u32(plugin_type as u32), plugin_type);
@@ -732,15 +888,17 @@ mod tests {
     }
 
     #[test]
-    fn billboard_is_shared_per_user() {
+    fn billboard_is_shared_per_user_and_layout_version() {
         let name = default_billboard_name();
         #[cfg(unix)]
         assert_eq!(
             name,
-            format!("/maolan-billboard-{}", unsafe { libc::getuid() })
+            format!("/maolan-billboard-v{}-{}", BILLBOARD_VERSION, unsafe {
+                libc::getuid()
+            })
         );
         #[cfg(windows)]
-        assert_eq!(name, "/maolan-billboard-0");
+        assert_eq!(name, format!("/maolan-billboard-v{}-0", BILLBOARD_VERSION));
     }
 
     fn dead_process_id() -> u32 {
@@ -875,6 +1033,24 @@ mod tests {
 
         remove_needs(NEED_BANDS);
         assert!(!needs(NEED_BANDS));
+    }
+
+    #[test]
+    fn history_is_needed_until_the_last_window_closes() {
+        let _guard = setup();
+        reset_billboard();
+        add_needs(NEED_HISTORY);
+        add_needs(NEED_HISTORY);
+        assert!(needs(NEED_HISTORY));
+
+        remove_needs(NEED_HISTORY);
+        assert!(needs(NEED_HISTORY));
+
+        remove_needs(NEED_HISTORY);
+        assert!(!needs(NEED_HISTORY));
+
+        remove_needs(NEED_HISTORY);
+        assert!(!needs(NEED_HISTORY));
     }
 
     #[test]
@@ -1032,6 +1208,36 @@ mod tests {
     }
 
     #[test]
+    fn billboard_plugin_control_round_trip() {
+        let _guard = setup();
+        reset_billboard();
+        let id = next_instance_id();
+        let handle = register(id, PluginSharedData::new(PluginType::Gate));
+        let slot = handle.slot_index();
+        let parameters = PluginParameters {
+            revision: 7,
+            values: std::array::from_fn(|index| index as f64 + 0.5),
+        };
+        write_plugin_parameters(slot, &parameters);
+        let mut published = PluginParameters::default();
+        assert!(read_plugin_parameters(slot, &mut published));
+        assert_eq!(published, parameters);
+
+        let mut older = parameters;
+        older.revision = 6;
+        older.values[0] = -12.0;
+        write_plugin_parameters(slot, &older);
+        assert!(read_plugin_parameters(slot, &mut published));
+        assert_eq!(published, parameters);
+
+        write_plugin_commands(slot, &older);
+        let mut commands = PluginParameters::default();
+        assert!(read_plugin_commands(slot, &mut commands));
+        assert_eq!(commands, older);
+        unregister(id);
+    }
+
+    #[test]
     fn billboard_gr_write_and_read() {
         let _guard = setup();
         reset_billboard();
@@ -1057,6 +1263,35 @@ mod tests {
         } else {
             panic!("gr_slot should be present");
         }
+
+        unregister(id);
+    }
+
+    #[test]
+    fn billboard_history_write_and_read() {
+        let _guard = setup();
+        reset_billboard();
+        let id = next_instance_id();
+        let handle = register(
+            id,
+            PluginSharedData::new(PluginType::Limiter).with_history(),
+        );
+        let slot = handle.history_slot().expect("history slot");
+        slot.write(|history| {
+            history.write_index = 1;
+            history.write_position = 0.5;
+            history.input_peaks[0][0] = 0.75;
+            history.output_peaks[1][0] = 0.5;
+            history.reduction[0][0] = 4.0;
+        });
+
+        let mut snapshot = PeakHistoryData::default();
+        assert!(slot.read(&mut snapshot));
+        assert_eq!(snapshot.write_index, 1);
+        assert_eq!(snapshot.write_position, 0.5);
+        assert_eq!(snapshot.input_peaks[0][0], 0.75);
+        assert_eq!(snapshot.output_peaks[1][0], 0.5);
+        assert_eq!(snapshot.reduction[0][0], 4.0);
 
         unregister(id);
     }

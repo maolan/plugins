@@ -5,14 +5,14 @@ use std::{
     time::Duration,
 };
 
-use maolan_widgets::knob::Knob;
-use maolan_widgets::vertical_slider::{VerticalSlider, vertical_slider};
 use maolan_widgets::vertical_ticks::vertical_ticks;
 use maolan_widgets::vu_meter::vu_meter;
 
 use crate::common::{
     bus,
+    instances::{self, InstanceState},
     preset::{self, PresetProvider, PresetUi},
+    remote,
     spectrum::{
         DEFAULT_SPECTRUM_BINS, SPECTRUM_FLOOR_DB, SpectralAnalyzerWidget, SpectrumMarker,
         SpectrumThresholdCurve, display_range_bounds,
@@ -22,7 +22,7 @@ use crate::common::{
 use maolan_baseview::iced::{
     Alignment, Color, Element, Length, Task, Theme,
     alignment::{Horizontal, Vertical},
-    widget::{checkbox, column, container, row, text},
+    widget::{checkbox, column, container, row},
 };
 #[cfg(target_os = "macos")]
 use maolan_clap::ffi::CLAP_WINDOW_API_COCOA;
@@ -46,44 +46,8 @@ use crate::compressor::{
     plugin::SharedState,
 };
 
-use maolan_widgets::multi_toggler::horizontal_multi_toggler;
-
 pub const EDITOR_WIDTH: u32 = 1024;
 pub const EDITOR_HEIGHT: u32 = 720;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChannelMode {
-    Mono,
-    Stereo,
-}
-
-impl std::fmt::Display for ChannelMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ChannelMode::Mono => write!(f, "Mono"),
-            ChannelMode::Stereo => write!(f, "Stereo"),
-        }
-    }
-}
-
-impl From<u32> for ChannelMode {
-    fn from(v: u32) -> Self {
-        if v >= 2 {
-            ChannelMode::Stereo
-        } else {
-            ChannelMode::Mono
-        }
-    }
-}
-
-impl From<ChannelMode> for u32 {
-    fn from(mode: ChannelMode) -> Self {
-        match mode {
-            ChannelMode::Mono => 1,
-            ChannelMode::Stereo => 2,
-        }
-    }
-}
 
 pub fn preferred_api() -> &'static CStr {
     #[cfg(target_os = "windows")]
@@ -143,13 +107,6 @@ impl HasWindowHandle for ParentWindowHandle {
 #[allow(clippy::enum_variant_names)]
 pub enum Message {
     SetParam(ParamId, f32),
-    SetBoolParam(ParamId, bool),
-    SetScMode(u8),
-    SetMode(u8),
-    SetScBoost(u8),
-    SetTopology(u8),
-    SetChannels(ChannelMode),
-    SetDisplayRange(f32),
     SelectThresholdBand(usize),
     ResetGainBand(usize),
     StartThresholdBand(usize),
@@ -164,6 +121,8 @@ pub enum Message {
     ReleaseGainBand(usize),
     CreateBand(f32),
     ReleaseParam(ParamId),
+    Instances(instances::Message),
+    ToggleInstances,
     UiTick,
     Preset(preset::Msg),
 }
@@ -185,23 +144,25 @@ struct State {
     spectrum_db: [[f32; DEFAULT_SPECTRUM_BINS]; 2],
     gain_reduction_db: Vec<f32>,
     selected_band: Option<usize>,
-    display_range_db: f32,
 
     last_registry_version: u64,
+    instances: InstanceState,
+    show_instances: bool,
     preset_ui: PresetUi,
 }
 
 impl Drop for State {
     fn drop(&mut self) {
-        bus::remove_needs(bus::NEED_BANDS | bus::NEED_FFT | bus::NEED_GR);
+        bus::remove_needs(bus::NEED_BANDS | bus::NEED_FFT | bus::NEED_GR | bus::NEED_HISTORY);
     }
 }
 
 fn init(shared: Arc<SharedState>) -> (State, Task<Message>) {
-    bus::add_needs(bus::NEED_BANDS | bus::NEED_FFT | bus::NEED_GR);
+    bus::add_needs(bus::NEED_BANDS | bus::NEED_FFT | bus::NEED_GR | bus::NEED_HISTORY);
     let band_count = active_band_count(&shared);
     (
         State {
+            instances: InstanceState::new(shared.own_slot(), bus::PluginType::Compressor),
             shared,
             active_gestures: vec![false; ParamId::COUNT],
             eq_peers: Vec::new(),
@@ -210,8 +171,8 @@ fn init(shared: Arc<SharedState>) -> (State, Task<Message>) {
             spectrum_db: [[SPECTRUM_FLOOR_DB; DEFAULT_SPECTRUM_BINS]; 2],
             gain_reduction_db: vec![0.0; band_count],
             selected_band: Some(0),
-            display_range_db: 12.0,
             last_registry_version: 0,
+            show_instances: false,
             preset_ui: PresetUi::new(SharedState::DIR_NAME),
         },
         next_ui_tick_task(),
@@ -225,6 +186,12 @@ fn next_ui_tick_task() -> Task<Message> {
         },
         |_| Message::UiTick,
     )
+}
+
+fn select_band(state: &mut State, band: usize) {
+    let band = band.min(active_band_count(&state.shared).saturating_sub(1));
+    state.selected_band = Some(band);
+    state.instances.set_band(band);
 }
 
 fn update(state: &mut State, message: Message) -> Task<Message> {
@@ -244,65 +211,19 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 state.shared.mark_gesture_end_pending(id);
             }
         }
-        Message::SetBoolParam(id, value) => {
-            state.shared.mark_gesture_begin_pending(id);
-            state
-                .shared
-                .set_param_outbound_only(id, if value { 1.0 } else { 0.0 });
-            state.shared.mark_gesture_end_pending(id);
-        }
-        Message::SetScMode(mode) => {
-            state.shared.mark_gesture_begin_pending(ParamId::ScMode);
-            state
-                .shared
-                .set_param_outbound_only(ParamId::ScMode, mode as f64);
-            state.shared.mark_gesture_end_pending(ParamId::ScMode);
-        }
-        Message::SetMode(mode) => {
-            state.shared.mark_gesture_begin_pending(ParamId::Mode);
-            state
-                .shared
-                .set_param_outbound_only(ParamId::Mode, mode as f64);
-            state.shared.mark_gesture_end_pending(ParamId::Mode);
-        }
-        Message::SetScBoost(mode) => {
-            state.shared.mark_gesture_begin_pending(ParamId::ScBoost);
-            state
-                .shared
-                .set_param_outbound_only(ParamId::ScBoost, mode as f64);
-            state.shared.mark_gesture_end_pending(ParamId::ScBoost);
-        }
-        Message::SetTopology(mode) => {
-            state.shared.mark_gesture_begin_pending(ParamId::Topology);
-            state
-                .shared
-                .set_param_outbound_only(ParamId::Topology, mode as f64);
-            state.shared.mark_gesture_end_pending(ParamId::Topology);
-        }
-        Message::SetChannels(mode) => {
-            state
-                .shared
-                .set_param_outbound_only(ParamId::Channels, u32::from(mode) as f64);
-            state.shared.request_audio_ports_rescan();
-        }
-        Message::SetDisplayRange(range) => {
-            state.display_range_db = range;
-        }
         Message::SelectThresholdBand(band) => {
-            state.selected_band =
-                Some(band.min(active_band_count(&state.shared).saturating_sub(1)));
+            select_band(state, band);
         }
         Message::ResetGainBand(band) => {
             let band = band.min(active_band_count(&state.shared).saturating_sub(1));
-            state.selected_band = Some(band);
+            select_band(state, band);
             let id = makeup_param_for_band(band);
             state.shared.mark_gesture_begin_pending(id);
             state.shared.set_param_outbound_only(id, 0.0);
             state.shared.mark_gesture_end_pending(id);
         }
         Message::StartThresholdBand(band) => {
-            state.selected_band =
-                Some(band.min(active_band_count(&state.shared).saturating_sub(1)));
+            select_band(state, band);
             let id = threshold_param_for_band(band);
             let idx = id.as_index();
             if !state.active_gestures[idx] {
@@ -315,7 +236,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::ResetThresholdBand(band) => {
             let band = band.min(active_band_count(&state.shared).saturating_sub(1));
-            state.selected_band = Some(band);
+            select_band(state, band);
             let id = threshold_param_for_band(band);
             state.shared.mark_gesture_begin_pending(id);
             state
@@ -330,7 +251,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 state.active_gestures[idx] = true;
                 state.shared.mark_gesture_begin_pending(id);
             }
-            let (min, max) = display_range_bounds(state.display_range_db);
+            let (min, max) = display_range_bounds(state.instances.display_range_db());
             let value = (state.shared.params.get(id) + f64::from(delta_db))
                 .clamp(f64::from(min), f64::from(max));
             state.shared.set_param_outbound_only(id, value);
@@ -344,8 +265,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             }
         }
         Message::StartRangeBand(band) => {
-            state.selected_band =
-                Some(band.min(active_band_count(&state.shared).saturating_sub(1)));
+            select_band(state, band);
             let id = range_param_for_band(band);
             let idx = id.as_index();
             if !state.active_gestures[idx] {
@@ -374,8 +294,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             }
         }
         Message::StartGainBand(band) => {
-            state.selected_band =
-                Some(band.min(active_band_count(&state.shared).saturating_sub(1)));
+            select_band(state, band);
             let id = makeup_param_for_band(band);
             let idx = id.as_index();
             if !state.active_gestures[idx] {
@@ -425,17 +344,92 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     state.shared.mark_gesture_begin_pending(ParamId::Topology);
                     state.shared.mark_gesture_end_pending(ParamId::Topology);
                 }
-                state.selected_band = Some(
-                    splits
-                        .iter()
-                        .position(|split| (*split - freq).abs() < 1.0)
-                        .map(|index| index + 1)
-                        .unwrap_or(band_count)
-                        .min(MAX_BANDS - 1),
-                );
+                let selected = splits
+                    .iter()
+                    .position(|split| (*split - freq).abs() < 1.0)
+                    .map(|index| index + 1)
+                    .unwrap_or(band_count)
+                    .min(MAX_BANDS - 1);
+                select_band(state, selected);
+            }
+        }
+        Message::Instances(message) => {
+            if let instances::Message::CreateBand(slot, freq, _) = &message
+                && *slot == state.shared.own_slot()
+            {
+                let task = update(state, Message::CreateBand(*freq));
+                state
+                    .instances
+                    .sync_own_parameters(remote::parameter_snapshot(state.shared.as_ref()));
+                return task;
+            }
+            if let instances::Message::SelectInstanceBand(slot, band) = &message
+                && *slot == state.shared.own_slot()
+            {
+                state.instances.select(*slot);
+                return update(state, Message::SelectThresholdBand(*band));
+            }
+            if let instances::Message::DragCompressorCurve(slot, band, kind, delta_db) = &message
+                && *slot == state.shared.own_slot()
+            {
+                let message = match kind {
+                    instances::CompressorCurveKind::Makeup => {
+                        Message::DragGainBand(*band, *delta_db)
+                    }
+                    instances::CompressorCurveKind::Range => {
+                        Message::DragRangeBand(*band, *delta_db)
+                    }
+                    instances::CompressorCurveKind::Threshold => {
+                        Message::DragThresholdBand(*band, *delta_db)
+                    }
+                };
+                let task = update(state, message);
+                state
+                    .instances
+                    .sync_own_parameters(remote::parameter_snapshot(state.shared.as_ref()));
+                return task;
+            }
+            if let instances::Message::SetCompressorSplit(slot, split, freq) = &message
+                && *slot == state.shared.own_slot()
+            {
+                let task = update(state, Message::SetParam(ParamId::split(*split), *freq));
+                state
+                    .instances
+                    .sync_own_parameters(remote::parameter_snapshot(state.shared.as_ref()));
+                return task;
+            }
+            if let instances::Message::ResetCompressorMakeup(slot, band) = &message
+                && *slot == state.shared.own_slot()
+            {
+                let task = update(state, Message::ResetGainBand(*band));
+                state
+                    .instances
+                    .sync_own_parameters(remote::parameter_snapshot(state.shared.as_ref()));
+                return task;
+            }
+            if let instances::Message::SelectBand(band) = &message {
+                state.selected_band = Some(*band);
+            }
+            if let instances::Message::SetParam(index, value) = &message
+                && state.instances.selected_slot() == state.shared.own_slot()
+                && let Some(id) = ParamId::from_raw(*index as u32)
+            {
+                state.shared.set_param_outbound_only(id, f64::from(*value));
+            }
+            instances::update(&mut state.instances, message);
+        }
+        Message::ToggleInstances => {
+            state.show_instances = !state.show_instances;
+            if !state.show_instances {
+                state.instances.select(state.shared.own_slot());
             }
         }
         Message::UiTick => {
+            state.instances.refresh();
+            state.instances.set_sample_rate(state.shared.sample_rate());
+            state
+                .instances
+                .sync_own_parameters(remote::parameter_snapshot(state.shared.as_ref()));
             state.spectrum_db = state.shared.spectrum_db();
             let version = bus::registry_version();
             if version != state.last_registry_version {
@@ -492,7 +486,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
 
 fn view(state: &State) -> Element<'_, Message> {
     let p = |id: ParamId| state.shared.params.get(id) as f32;
-    let b = |id: ParamId| state.shared.params.get_bool(id);
+    let _b = |id: ParamId| state.shared.params.get_bool(id);
     let band_count = active_band_count(&state.shared);
     let splits = active_splits(&state.shared);
 
@@ -500,6 +494,7 @@ fn view(state: &State) -> Element<'_, Message> {
         state.spectrum_db,
         state.shared.channels.load(Ordering::Acquire) >= 2,
     )
+    .with_note_markers()
     .with_spectrum_markers(
         split_param_ids()[..band_count.saturating_sub(1)]
             .iter()
@@ -527,21 +522,10 @@ fn view(state: &State) -> Element<'_, Message> {
         }),
         selected_band: state.selected_band,
     }))
-    .with_display_range(state.display_range_db)
+    .with_display_range(state.instances.display_range_db())
     .with_gain_reduction(state.gain_reduction_db.clone())
     .on_double_click(|freq, _db| Message::CreateBand(freq))
     .view_fill();
-
-    let channels = p(ParamId::Channels).round() as u32;
-    let channels_selected = if channels >= 2 { 1 } else { 0 };
-    let channels_toggle =
-        horizontal_multi_toggler(["Mono", "Stereo"], channels_selected, |index| {
-            Message::SetChannels(if index >= 1 {
-                ChannelMode::Stereo
-            } else {
-                ChannelMode::Mono
-            })
-        });
 
     if !state.eq_band_freqs.is_empty() {
         let freq_text = state
@@ -553,184 +537,66 @@ fn view(state: &State) -> Element<'_, Message> {
         let _ = freq_text;
     }
 
-    let sc_mode = state.shared.params.get_enum(ParamId::ScMode).min(1);
-    let mode = state.shared.params.get_enum(ParamId::Mode).min(1);
-    let sc_boost = state.shared.params.get_enum(ParamId::ScBoost).min(4);
-    let topology = state.shared.params.get_enum(ParamId::Topology).min(1);
-
-    let sidechain_controls = row![
-        text("Sidechain").size(16),
-        checkbox(b(ParamId::ExternalSidechain))
-            .label("External")
-            .on_toggle(|v| Message::SetBoolParam(ParamId::ExternalSidechain, v)),
-        maolan_baseview::iced::widget::radio("Peak", 0u8, Some(sc_mode as u8), Message::SetScMode),
-        maolan_baseview::iced::widget::radio("RMS", 1u8, Some(sc_mode as u8), Message::SetScMode),
-        checkbox(b(ParamId::Bypass))
-            .label("Bypass")
-            .on_toggle(|v| Message::SetBoolParam(ParamId::Bypass, v)),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
-
-    let mode_controls = row![
-        text("Mode").size(16),
-        maolan_baseview::iced::widget::radio("Compress", 0u8, Some(mode as u8), Message::SetMode),
-        maolan_baseview::iced::widget::radio("Expand", 1u8, Some(mode as u8), Message::SetMode),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
-
-    let boost_controls = row![
-        text("SC Boost").size(16),
-        maolan_baseview::iced::widget::radio("Off", 0u8, Some(sc_boost as u8), Message::SetScBoost),
-        maolan_baseview::iced::widget::radio(
-            "BT+3",
-            1u8,
-            Some(sc_boost as u8),
-            Message::SetScBoost
-        ),
-        maolan_baseview::iced::widget::radio(
-            "MT+3",
-            2u8,
-            Some(sc_boost as u8),
-            Message::SetScBoost
-        ),
-        maolan_baseview::iced::widget::radio(
-            "BT+6",
-            3u8,
-            Some(sc_boost as u8),
-            Message::SetScBoost
-        ),
-        maolan_baseview::iced::widget::radio(
-            "MT+6",
-            4u8,
-            Some(sc_boost as u8),
-            Message::SetScBoost
-        ),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
-
-    let topology_controls = row![
-        text("Topology").size(16),
-        maolan_baseview::iced::widget::radio(
-            "Classic",
-            0u8,
-            Some(topology as u8),
-            Message::SetTopology
-        ),
-        maolan_baseview::iced::widget::radio(
-            "Modern",
-            1u8,
-            Some(topology as u8),
-            Message::SetTopology
-        ),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
-
-    let bottom_controls = row![
-        channels_toggle,
-        text("Range").size(11),
-        maolan_baseview::iced::widget::pick_list(
-            vec![3.0_f32, 6.0, 12.0, 30.0],
-            Some(state.display_range_db),
-            Message::SetDisplayRange,
-        )
-        .width(Length::Fixed(70.0)),
-        knob("Dry", ParamId::DryGain, p(ParamId::DryGain), "", 0.01),
-        knob("Wet", ParamId::WetGain, p(ParamId::WetGain), "", 0.01),
-        knob(
-            "Lookahead",
-            ParamId::Lookahead,
-            p(ParamId::Lookahead),
-            "ms",
-            0.01
-        ),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
     let meter_channels = if state.shared.channels.load(Ordering::Acquire) >= 2 {
         2
     } else {
         1
     };
 
+    let main_display: Element<'_, Message> = if state.show_instances {
+        instances::view(&state.instances).map(Message::Instances)
+    } else {
+        analyzer
+    };
+    let input_gain = instances::input_gain_slider(&state.instances).map(Message::Instances);
+    let output_gain = instances::output_gain_slider(&state.instances).map(Message::Instances);
     let display_row = row![
-        gain_slider(ParamId::InputGain, p(ParamId::InputGain), "dB", 0.1),
+        input_gain,
         vertical_ticks(),
         vu_meter(meter_channels, state.shared.input_levels_db()),
-        analyzer,
+        main_display,
         vu_meter(meter_channels, state.shared.output_levels_db()),
         vertical_ticks(),
-        gain_slider(ParamId::OutputGain, p(ParamId::OutputGain), "dB", 0.1),
+        output_gain,
     ]
     .spacing(8)
     .height(Length::Fill)
     .align_y(Alignment::Center);
 
-    let content = column![
-        preset::bar(&state.preset_ui),
+    let mut content = column![
+        preset::bar_with(
+            &state.preset_ui,
+            checkbox(state.show_instances)
+                .label("Instances")
+                .on_toggle(|_| Message::ToggleInstances)
+                .into(),
+        ),
         display_row,
-        band_strip(state),
-        sidechain_controls,
-        mode_controls,
-        boost_controls,
-        topology_controls,
-        bottom_controls,
     ]
     .spacing(12)
-    .align_x(Alignment::Start);
+    .width(Length::Fill)
+    .align_x(Alignment::Center);
+    if state.show_instances {
+        content = content.push(
+            container(instances::controls_view(&state.instances).map(Message::Instances))
+                .width(Length::Fill)
+                .height(Length::Fixed(190.0)),
+        );
+    } else {
+        content = content.push(
+            container(instances::compressor_controls(&state.instances).map(Message::Instances))
+                .width(Length::Fill)
+                .height(Length::Fixed(190.0)),
+        );
+    }
 
     container(content)
         .padding(16)
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(Horizontal::Left)
-        .align_y(Vertical::Top)
+        .align_x(Horizontal::Center)
+        .align_y(Vertical::Center)
         .into()
-}
-
-#[derive(Debug, Clone, Copy)]
-struct BandIds {
-    th: ParamId,
-    range: ParamId,
-    ratio: ParamId,
-    att: ParamId,
-    rel: ParamId,
-    knee: ParamId,
-    makeup: ParamId,
-}
-
-fn band_strip(state: &State) -> Element<'_, Message> {
-    let band_count = active_band_count(&state.shared);
-    let selected = state
-        .selected_band
-        .unwrap_or(0)
-        .min(band_count.saturating_sub(1));
-    let ids = band_ids();
-    band_section(selected, state, ids[selected])
-}
-
-fn band_section<'a>(_band: usize, state: &'a State, ids: BandIds) -> Element<'a, Message> {
-    let p = |id: ParamId| state.shared.params.get(id) as f32;
-    let threshold_range = display_range_bounds(state.display_range_db);
-    container(
-        row![
-            knob_with_range("Th", ids.th, p(ids.th), "dB", 0.1, Some(threshold_range)),
-            knob("Range", ids.range, p(ids.range), "dB", 0.1),
-            knob("Ratio", ids.ratio, p(ids.ratio), "", 0.1),
-            knob("Knee", ids.knee, p(ids.knee), "dB", 0.1),
-            knob("Atk", ids.att, p(ids.att), "ms", 0.1),
-            knob("Rel", ids.rel, p(ids.rel), "ms", 0.1),
-            knob("Makeup", ids.makeup, p(ids.makeup), "dB", 0.1),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    )
-    .padding(4)
-    .width(Length::Fill)
-    .into()
 }
 
 fn active_band_count(shared: &SharedState) -> usize {
@@ -771,18 +637,6 @@ fn active_splits(shared: &SharedState) -> Vec<f32> {
     splits
 }
 
-fn band_ids() -> [BandIds; MAX_BANDS] {
-    std::array::from_fn(|band| BandIds {
-        th: ParamId::band_threshold(band),
-        range: ParamId::band_range(band),
-        ratio: ParamId::band_ratio(band),
-        att: ParamId::band_attack(band),
-        rel: ParamId::band_release(band),
-        knee: ParamId::band_knee(band),
-        makeup: ParamId::band_makeup(band),
-    })
-}
-
 fn threshold_param_for_band(band: usize) -> ParamId {
     threshold_param_ids()[band.min(MAX_BANDS - 1)]
 }
@@ -795,20 +649,28 @@ fn makeup_param_for_band(band: usize) -> ParamId {
     makeup_param_ids()[band.min(MAX_BANDS - 1)]
 }
 
-struct ThresholdCurveParams {
-    splits: Vec<f32>,
-    band_count: usize,
-    input_gain_db: f32,
-    sc_boost: u32,
-    sample_rate: f32,
-    thresholds: [f32; MAX_BANDS],
-    ranges: [f32; MAX_BANDS],
-    gains: [f32; MAX_BANDS],
-    gain_reduction_db: [f32; MAX_BANDS],
-    selected_band: Option<usize>,
+pub(crate) struct ThresholdCurveParams {
+    pub(crate) splits: Vec<f32>,
+    pub(crate) band_count: usize,
+    pub(crate) input_gain_db: f32,
+    pub(crate) sc_boost: u32,
+    pub(crate) sample_rate: f32,
+    pub(crate) thresholds: [f32; MAX_BANDS],
+    pub(crate) ranges: [f32; MAX_BANDS],
+    pub(crate) gains: [f32; MAX_BANDS],
+    pub(crate) gain_reduction_db: [f32; MAX_BANDS],
+    pub(crate) selected_band: Option<usize>,
 }
 
-fn threshold_curves(params: ThresholdCurveParams) -> Vec<SpectrumThresholdCurve<Message>> {
+#[derive(Clone)]
+pub(crate) struct ThresholdCurvePoints {
+    pub(crate) splits: Vec<f32>,
+    pub(crate) gain: Vec<(f32, f32)>,
+    pub(crate) range: Vec<(f32, f32)>,
+    pub(crate) threshold: Vec<(f32, f32)>,
+}
+
+pub(crate) fn threshold_curve_points(params: &ThresholdCurveParams) -> ThresholdCurvePoints {
     const F_MIN: f32 = 20.0;
     const F_MAX: f32 = 20_000.0;
     const POINTS: usize = 192;
@@ -824,13 +686,13 @@ fn threshold_curves(params: ThresholdCurveParams) -> Vec<SpectrumThresholdCurve<
         params.gains[band]
             + live_range_offset_db(params.ranges[band], params.gain_reduction_db[band])
     });
-    let mut gain_points = Vec::with_capacity(POINTS);
-    let mut range_points = Vec::with_capacity(POINTS);
-    let mut threshold_points = Vec::with_capacity(POINTS);
+    let mut gain = Vec::with_capacity(POINTS);
+    let mut range = Vec::with_capacity(POINTS);
+    let mut threshold = Vec::with_capacity(POINTS);
     for point in 0..POINTS {
         let t = point as f32 / (POINTS - 1) as f32;
         let freq = F_MIN * (F_MAX / F_MIN).powf(t);
-        gain_points.push((
+        gain.push((
             freq,
             blended_threshold_db(
                 freq,
@@ -840,11 +702,11 @@ fn threshold_curves(params: ThresholdCurveParams) -> Vec<SpectrumThresholdCurve<
                 &live_gain_values,
             ),
         ));
-        range_points.push((
+        range.push((
             freq,
             blended_threshold_db(freq, &splits, band_count, params.sample_rate, &range_values),
         ));
-        threshold_points.push((
+        threshold.push((
             freq,
             blended_threshold_db(
                 freq,
@@ -855,6 +717,21 @@ fn threshold_curves(params: ThresholdCurveParams) -> Vec<SpectrumThresholdCurve<
             ),
         ));
     }
+    ThresholdCurvePoints {
+        splits,
+        gain,
+        range,
+        threshold,
+    }
+}
+
+fn threshold_curves(params: ThresholdCurveParams) -> Vec<SpectrumThresholdCurve<Message>> {
+    let band_count = params.band_count.clamp(1, MAX_BANDS);
+    let points = threshold_curve_points(&params);
+    let splits = points.splits;
+    let gain_points = points.gain;
+    let range_points = points.range;
+    let threshold_points = points.threshold;
 
     let select_splits = splits.clone();
     let drag_splits = splits.clone();
@@ -1023,7 +900,7 @@ fn sorted_splits(splits: &[f32], band_count: usize) -> Vec<f32> {
     splits
 }
 
-fn band_for_freq(freq: f32, splits: &[f32]) -> usize {
+pub(crate) fn band_for_freq(freq: f32, splits: &[f32]) -> usize {
     splits.iter().take_while(|split| freq >= **split).count()
 }
 
@@ -1161,76 +1038,6 @@ impl BiquadCoeffs {
 
 fn theme(_state: &State) -> Theme {
     Theme::TokyoNight
-}
-
-fn knob(
-    label: &'static str,
-    id: ParamId,
-    value: f32,
-    units: &'static str,
-    step: f32,
-) -> Element<'static, Message> {
-    knob_with_range(label, id, value, units, step, None)
-}
-
-fn knob_with_range(
-    label: &'static str,
-    id: ParamId,
-    value: f32,
-    units: &'static str,
-    step: f32,
-    range: Option<(f32, f32)>,
-) -> Element<'static, Message> {
-    let def = PARAMS[id.as_index()];
-    let min = range.map(|(min, _)| min).unwrap_or(def.min as f32);
-    let max = range.map(|(_, max)| max).unwrap_or(def.max as f32);
-    let value_text = if units.is_empty() {
-        format!("{value:.2}")
-    } else if units == "Hz" {
-        format!("{value:.0} {units}")
-    } else {
-        format!("{value:.1} {units}")
-    };
-
-    maolan_widgets::knob::knob(
-        Knob {
-            label: label.to_string(),
-            value,
-            range: min..=max,
-            default: def.default as f32,
-            step,
-            value_text,
-            assigned: false,
-        },
-        move |v| Message::SetParam(id, v.clamp(min, max)),
-        Message::ReleaseParam(id),
-    )
-}
-
-fn gain_slider(
-    id: ParamId,
-    value: f32,
-    units: &'static str,
-    step: f32,
-) -> Element<'static, Message> {
-    let def = PARAMS[id.as_index()];
-    let value_text = if units.is_empty() {
-        format!("{value:.2}")
-    } else {
-        format!("{value:.1} {units}")
-    };
-
-    vertical_slider(
-        VerticalSlider {
-            value,
-            range: def.min as f32..=def.max as f32,
-            default: def.default as f32,
-            step,
-            value_text,
-        },
-        move |v| Message::SetParam(id, v),
-        Message::ReleaseParam(id),
-    )
 }
 
 fn build_app(shared: Arc<SharedState>) -> impl maolan_baseview::iced::Program {
@@ -1482,6 +1289,99 @@ mod tests {
 
         assert_eq!(state.selected_band, Some(1));
         assert_eq!(shared.params.get(ParamId::B2Threshold), -3.0);
+    }
+
+    #[test]
+    fn curve_selection_immediately_switches_shared_band_parameters() {
+        let shared = Arc::new(SharedState::default());
+        shared.set_param_outbound_only(ParamId::BandCount, 2.0);
+        let (mut state, _task) = init(shared);
+        let _ = update(
+            &mut state,
+            Message::Instances(instances::Message::SetParam(
+                ParamId::BandCount.as_index(),
+                2.0,
+            )),
+        );
+        let _ = update(
+            &mut state,
+            Message::Instances(instances::Message::SetParam(
+                ParamId::B1Threshold.as_index(),
+                -24.0,
+            )),
+        );
+        let _ = update(
+            &mut state,
+            Message::Instances(instances::Message::SetParam(
+                ParamId::B2Threshold.as_index(),
+                -6.0,
+            )),
+        );
+
+        let _ = update(&mut state, Message::SelectThresholdBand(1));
+        assert_eq!(state.instances.band(), 1);
+        assert_eq!(state.instances.value(ParamId::B2Threshold.as_index()), -6.0);
+
+        let _ = update(&mut state, Message::SelectThresholdBand(0));
+        assert_eq!(state.instances.band(), 0);
+        assert_eq!(
+            state.instances.value(ParamId::B1Threshold.as_index()),
+            -24.0
+        );
+    }
+
+    #[test]
+    fn normal_controls_read_selected_band_from_live_shared_parameters() {
+        let shared = Arc::new(SharedState::default());
+        shared.set_param_outbound_only(ParamId::BandCount, 2.0);
+        shared.set_param_outbound_only(ParamId::B1Threshold, -24.0);
+        shared.set_param_outbound_only(ParamId::B2Threshold, -6.0);
+        let (mut state, _task) = init(shared);
+
+        let _ = update(&mut state, Message::UiTick);
+        let _ = update(&mut state, Message::SelectThresholdBand(1));
+        assert_eq!(state.instances.value(ParamId::B2Threshold.as_index()), -6.0);
+
+        let _ = update(&mut state, Message::SelectThresholdBand(0));
+        assert_eq!(
+            state.instances.value(ParamId::B1Threshold.as_index()),
+            -24.0
+        );
+
+        let _ = update(
+            &mut state,
+            Message::Instances(instances::Message::SetParam(
+                ParamId::B1Threshold.as_index(),
+                -18.0,
+            )),
+        );
+        assert_eq!(
+            state.instances.value(ParamId::B1Threshold.as_index()),
+            -18.0
+        );
+        assert_eq!(state.shared.params.get(ParamId::B1Threshold), -18.0);
+        assert_eq!(state.shared.params.get(ParamId::B2Threshold), -6.0);
+    }
+
+    #[test]
+    fn instance_double_click_updates_own_compressor_and_survives_ui_tick() {
+        let shared = Arc::new(SharedState::default());
+        shared.set_own_slot(u32::MAX);
+        let (mut state, _task) = init(shared.clone());
+
+        let _ = update(
+            &mut state,
+            Message::Instances(instances::Message::CreateBand(u32::MAX, 400.0, 0.0)),
+        );
+
+        assert_eq!(shared.params.get(ParamId::BandCount), 2.0);
+        assert_eq!(shared.params.get(ParamId::Split1), 400.0);
+        assert_eq!(state.selected_band, Some(1));
+        assert_eq!(state.instances.band(), 1);
+
+        let _ = update(&mut state, Message::UiTick);
+        assert_eq!(state.instances.value(ParamId::BandCount.as_index()), 2.0);
+        assert_eq!(state.instances.value(ParamId::Split1.as_index()), 400.0);
     }
 
     #[test]

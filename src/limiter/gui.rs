@@ -5,8 +5,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use maolan_widgets::multi_toggler::horizontal_multi_toggler;
-
 use maolan_baseview::iced::{
     Alignment, Color, Element, Length, Point, Rectangle, Renderer, Task, Theme,
     alignment::{Horizontal, Vertical},
@@ -33,15 +31,16 @@ use maolan_clap::ffi::CLAP_WINDOW_API_X11;
 use raw_window_handle::RawWindowHandle;
 use raw_window_handle::{HandleError, HasWindowHandle, WindowHandle};
 
-use maolan_widgets::knob::Knob;
-use maolan_widgets::vertical_slider::{VerticalSlider, vertical_slider};
-use maolan_widgets::vertical_ticks::vertical_ticks;
-use maolan_widgets::vu_meter::vu_meter;
+use maolan_widgets::{vertical_ticks::vertical_ticks, vu_meter::vu_meter};
 
 use crate::{
-    common::preset::{self, PresetProvider, PresetUi},
+    common::{
+        bus,
+        instances::{self, InstanceState},
+        preset::{self, PresetProvider, PresetUi},
+    },
     limiter::{
-        params::{PARAMS, ParamId},
+        params::ParamId,
         plugin::{SharedState, WAVEFORM_POINTS},
     },
 };
@@ -50,40 +49,6 @@ pub const EDITOR_WIDTH: u32 = 900;
 pub const EDITOR_HEIGHT: u32 = 520;
 const DISPLAY_LATENCY_POINTS: f32 = 8.0;
 const GRAPH_EDGE_INSET: f32 = 8.0;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChannelMode {
-    Mono,
-    Stereo,
-}
-
-impl std::fmt::Display for ChannelMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ChannelMode::Mono => write!(f, "Mono"),
-            ChannelMode::Stereo => write!(f, "Stereo"),
-        }
-    }
-}
-
-impl From<u32> for ChannelMode {
-    fn from(v: u32) -> Self {
-        if v >= 2 {
-            ChannelMode::Stereo
-        } else {
-            ChannelMode::Mono
-        }
-    }
-}
-
-impl From<ChannelMode> for u32 {
-    fn from(mode: ChannelMode) -> Self {
-        match mode {
-            ChannelMode::Mono => 1,
-            ChannelMode::Stereo => 2,
-        }
-    }
-}
 
 pub fn preferred_api() -> &'static CStr {
     #[cfg(target_os = "windows")]
@@ -140,14 +105,9 @@ impl HasWindowHandle for ParentWindowHandle {
 }
 
 #[derive(Debug, Clone)]
-#[allow(clippy::enum_variant_names)]
 pub enum Message {
-    SetParam(ParamId, f32),
-    SelectParam(ParamId, f64),
-    SetChannels(ChannelMode),
-    SetShowOriginal(bool),
-    SetShowProcessed(bool),
-    ReleaseParam(ParamId),
+    Instances(instances::Message),
+    ToggleInstances,
     UiTick,
     Preset(preset::Msg),
 }
@@ -160,25 +120,30 @@ impl From<preset::Msg> for Message {
 
 struct State {
     shared: Arc<SharedState>,
-    active_gestures: Vec<bool>,
     visual_write_position: f32,
     display_initialized: bool,
     last_ui_tick: Instant,
-    show_original_signal: bool,
-    show_processed_signal: bool,
+    instances: InstanceState,
+    show_instances: bool,
     preset_ui: PresetUi,
 }
 
+impl Drop for State {
+    fn drop(&mut self) {
+        bus::remove_needs(bus::NEED_FFT | bus::NEED_HISTORY);
+    }
+}
+
 fn init(shared: Arc<SharedState>) -> (State, Task<Message>) {
+    bus::add_needs(bus::NEED_FFT | bus::NEED_HISTORY);
     (
         State {
+            instances: InstanceState::new(shared.own_slot(), bus::PluginType::Limiter),
             shared,
-            active_gestures: vec![false; ParamId::COUNT],
             visual_write_position: 0.0,
             display_initialized: false,
             last_ui_tick: Instant::now(),
-            show_original_signal: true,
-            show_processed_signal: false,
+            show_instances: false,
             preset_ui: PresetUi::new(SharedState::DIR_NAME),
         },
         next_ui_tick_task(),
@@ -196,37 +161,18 @@ fn next_ui_tick_task() -> Task<Message> {
 
 fn update(state: &mut State, message: Message) -> Task<Message> {
     match message {
-        Message::SetParam(id, value) => {
-            let idx = id.as_index();
-            if !state.active_gestures[idx] {
-                state.active_gestures[idx] = true;
-                state.shared.mark_gesture_begin_pending(id);
+        Message::Instances(message) => instances::update(&mut state.instances, message),
+        Message::ToggleInstances => {
+            state.show_instances = !state.show_instances;
+            if !state.show_instances {
+                state.instances.select(state.shared.own_slot());
             }
-            state.shared.set_param_outbound_only(id, value as f64);
-        }
-        Message::SelectParam(id, value) => {
-            state.shared.set_param_outbound_only(id, value);
-        }
-        Message::ReleaseParam(id) => {
-            let idx = id.as_index();
-            if state.active_gestures[idx] {
-                state.active_gestures[idx] = false;
-                state.shared.mark_gesture_end_pending(id);
-            }
-        }
-        Message::SetChannels(mode) => {
-            state
-                .shared
-                .set_param_outbound_only(ParamId::Channels, u32::from(mode) as f64);
-            state.shared.request_audio_ports_rescan();
-        }
-        Message::SetShowOriginal(show) => {
-            state.show_original_signal = show;
-        }
-        Message::SetShowProcessed(show) => {
-            state.show_processed_signal = show;
         }
         Message::UiTick => {
+            state.instances.refresh();
+            state
+                .instances
+                .set_sample_rate(state.shared.sample_rate() as f32);
             let now = Instant::now();
             let elapsed = now.duration_since(state.last_ui_tick).as_secs_f32();
             state.last_ui_tick = now;
@@ -253,102 +199,67 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
 }
 
 fn view(state: &State) -> Element<'_, Message> {
-    let p = |id: ParamId| state.shared.params.get(id) as f32;
-    let channels = state.shared.params.get_enum(ParamId::Channels).clamp(1, 2);
+    let channels = (state.shared.params.get(ParamId::Channels).round() as usize).clamp(1, 2);
     let peaks = PeakHistoryWidget::<WAVEFORM_POINTS>::new(
         state.shared.clone(),
         state.visual_write_position,
-        state.show_original_signal,
-        state.show_processed_signal,
+        state.instances.show_original_signal(),
+        state.instances.show_processed_signal(),
         channels >= 2,
     )
     .view();
-
-    let mut controls = column![].spacing(10).align_x(Alignment::Start);
-    let channels_selected = if channels >= 2 { 1 } else { 0 };
-    let channels_toggle =
-        horizontal_multi_toggler(["Mono", "Stereo"], channels_selected, |index| {
-            Message::SetChannels(if index >= 1 {
-                ChannelMode::Stereo
-            } else {
-                ChannelMode::Mono
-            })
-        });
-    let original_checkbox = checkbox(state.show_original_signal)
-        .label("Original")
-        .on_toggle(Message::SetShowOriginal);
-    let processed_checkbox = checkbox(state.show_processed_signal)
-        .label("Processed")
-        .on_toggle(Message::SetShowProcessed);
-
-    let oversampling_selected = p(ParamId::Oversampling).round().clamp(0.0, 3.0) as usize;
-    let oversampling_toggle =
-        horizontal_multi_toggler(["Off", "2x", "4x", "8x"], oversampling_selected, |index| {
-            Message::SelectParam(ParamId::Oversampling, index as f64)
-        });
-
-    controls = controls.push(
-        row![
-            channels_toggle,
-            original_checkbox,
-            processed_checkbox,
-            knob("Ceiling", ParamId::Ceiling, p(ParamId::Ceiling), "dB", 0.1),
-            knob("Attack", ParamId::Attack, p(ParamId::Attack), "ms", 0.1),
-            knob("Release", ParamId::Release, p(ParamId::Release), "ms", 1.0),
-            knob(
-                "Lookahead",
-                ParamId::Lookahead,
-                p(ParamId::Lookahead),
-                "ms",
-                0.1
-            ),
-            knob("Window", ParamId::Window, p(ParamId::Window), "%", 1.0),
-            knob(
-                "Link Transients",
-                ParamId::LinkTransients,
-                p(ParamId::LinkTransients),
-                "%",
-                1.0
-            ),
-            knob(
-                "Link Release",
-                ParamId::LinkRelease,
-                p(ParamId::LinkRelease),
-                "%",
-                1.0
-            ),
-            oversampling_toggle,
-        ]
-        .spacing(16)
-        .align_y(Alignment::Center),
-    );
-
-    let output_control: Element<'_, Message> = row![
-        vertical_ticks(),
-        gain_slider(ParamId::OutputGain, p(ParamId::OutputGain), "dB", 0.1),
-    ]
-    .spacing(8)
-    .height(Length::Fill)
-    .align_y(Alignment::Center)
-    .into();
-
+    let main_display: Element<'_, Message> = if state.show_instances {
+        instances::view(&state.instances).map(Message::Instances)
+    } else {
+        peaks
+    };
+    let input_gain = instances::input_gain_slider(&state.instances).map(Message::Instances);
+    let output_gain = instances::output_gain_slider(&state.instances).map(Message::Instances);
     let display_row = row![
-        gain_slider(ParamId::Boost, p(ParamId::Boost), "dB", 0.1),
+        input_gain,
         vertical_ticks(),
-        vu_meter(channels as usize, state.shared.input_levels_db()),
-        peaks,
-        vu_meter(channels as usize, state.shared.output_levels_db()),
-        output_control,
+        vu_meter(channels, state.shared.input_levels_db()),
+        main_display,
+        vu_meter(channels, state.shared.output_levels_db()),
+        vertical_ticks(),
+        output_gain,
     ]
     .spacing(8)
     .height(Length::Fill)
     .align_y(Alignment::Center);
 
-    container(column![preset::bar(&state.preset_ui), display_row, controls].spacing(14))
+    let mut content = column![
+        preset::bar_with(
+            &state.preset_ui,
+            checkbox(state.show_instances)
+                .label("Instances")
+                .on_toggle(|_| Message::ToggleInstances)
+                .into(),
+        ),
+        display_row,
+    ]
+    .spacing(14)
+    .width(Length::Fill)
+    .align_x(Alignment::Center);
+    if state.show_instances {
+        content = content.push(
+            container(instances::controls_view(&state.instances).map(Message::Instances))
+                .width(Length::Fill)
+                .height(Length::Fixed(190.0)),
+        );
+    } else {
+        content = content.push(
+            container(instances::limiter_controls(&state.instances).map(Message::Instances))
+                .width(Length::Fill)
+                .height(Length::Fixed(190.0)),
+        );
+    }
+
+    container(content)
         .padding(16)
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(Horizontal::Left)
+        .align_x(Horizontal::Center)
         .align_y(Vertical::Center)
         .into()
 }
@@ -706,88 +617,6 @@ fn theme(_state: &State) -> Theme {
     Theme::TokyoNight
 }
 
-fn knob(
-    label: &'static str,
-    id: ParamId,
-    value: f32,
-    units: &'static str,
-    step: f32,
-) -> Element<'static, Message> {
-    let def = PARAMS[id.as_index()];
-    let value_text = match id {
-        ParamId::Boost | ParamId::Ceiling | ParamId::OutputGain if units == "dB" => {
-            format!("{value:.1} {units}")
-        }
-        ParamId::Lookahead | ParamId::Attack | ParamId::Release if units == "ms" => {
-            format!("{value:.1} {units}")
-        }
-        ParamId::LinkTransients | ParamId::LinkRelease if units == "%" => {
-            format!("{value:.0}{units}")
-        }
-        ParamId::Window if units == "%" => format!("{value:.0}{units}"),
-        _ => {
-            if units.is_empty() {
-                format!("{value:.2}")
-            } else {
-                format!("{value:.1} {units}")
-            }
-        }
-    };
-
-    maolan_widgets::knob::knob(
-        Knob {
-            label: label.to_string(),
-            value,
-            range: def.min as f32..=def.max as f32,
-            default: def.default as f32,
-            step,
-            value_text,
-            assigned: false,
-        },
-        move |v| Message::SetParam(id, v),
-        Message::ReleaseParam(id),
-    )
-}
-
-fn gain_slider(
-    id: ParamId,
-    value: f32,
-    units: &'static str,
-    step: f32,
-) -> Element<'static, Message> {
-    let def = PARAMS[id.as_index()];
-    let value_text = match id {
-        ParamId::Boost | ParamId::Ceiling | ParamId::OutputGain if units == "dB" => {
-            format!("{value:.1} {units}")
-        }
-        ParamId::Lookahead | ParamId::Attack | ParamId::Release if units == "ms" => {
-            format!("{value:.1} {units}")
-        }
-        ParamId::LinkTransients | ParamId::LinkRelease if units == "%" => {
-            format!("{value:.0}{units}")
-        }
-        _ => {
-            if units.is_empty() {
-                format!("{value:.2}")
-            } else {
-                format!("{value:.1} {units}")
-            }
-        }
-    };
-
-    vertical_slider(
-        VerticalSlider {
-            value,
-            range: def.min as f32..=def.max as f32,
-            default: def.default as f32,
-            step,
-            value_text,
-        },
-        move |v| Message::SetParam(id, v),
-        Message::ReleaseParam(id),
-    )
-}
-
 fn build_app(shared: Arc<SharedState>) -> impl maolan_baseview::iced::Program {
     maolan_baseview::iced::application(move || init(shared.clone()), update, view)
         .font(maolan_widgets::iced_fonts::LUCIDE_FONT_BYTES)
@@ -893,5 +722,22 @@ pub fn parent_from_window(
         }
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instances_request_spectrum_and_history() {
+        let _guard = bus::tests::setup();
+        bus::tests::reset_billboard();
+        let (state, _task) = init(Arc::new(SharedState::default()));
+
+        assert!(bus::needs(bus::NEED_FFT));
+        assert!(bus::needs(bus::NEED_HISTORY));
+
+        drop(state);
     }
 }
