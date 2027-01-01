@@ -336,11 +336,15 @@ fn process_is_alive(pid: u32) -> bool {
         fn wait_for_object(handle: Handle, milliseconds: u32) -> u32;
         #[link_name = "CloseHandle"]
         fn close_handle(handle: Handle) -> i32;
+        #[link_name = "GetLastError"]
+        fn get_last_error() -> u32;
     }
+
+    const ERROR_INVALID_PARAMETER: u32 = 87;
 
     let process = unsafe { open_process(0x0010_0000, 0, pid) };
     if process.is_null() {
-        return true;
+        return unsafe { get_last_error() } != ERROR_INVALID_PARAMETER;
     }
     let alive = unsafe { wait_for_object(process, 0) } != 0;
     unsafe {
@@ -927,6 +931,12 @@ pub(crate) mod tests {
             let slot = &*slot_ptr(ptr, 0);
             assert_eq!(slot.active.load(Ordering::Acquire), 0);
         });
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn missing_process_is_not_alive() {
+        assert!(!process_is_alive(u32::MAX));
     }
 
     #[test]

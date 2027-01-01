@@ -5,7 +5,8 @@ use crate::{
         bus::{self, EqParameters, PluginParameters, PluginSharedData, PluginType},
         peak_history::PeakHistoryWidget,
         spectrum::{
-            SpectralAnalyzerWidget, SpectrumMarker, SpectrumThresholdCurve, display_range_bounds,
+            Collisions, DEFAULT_SPECTRUM_BINS, SPECTRUM_FLOOR_DB, SpectralAnalyzerWidget,
+            SpectrumMarker, SpectrumThresholdCurve, display_range_bounds,
         },
     },
     compressor, deesser, eq,
@@ -25,6 +26,7 @@ use maolan_widgets::{
     vertical_slider::{VerticalSlider, vertical_slider},
 };
 
+const CARD_SPECTRUM_RANGE: (f32, f32) = (-72.0, 6.0);
 const MIN_CARD_WIDTH: f32 = 220.0;
 const TRACK_HEIGHT: f32 = 160.0;
 const CARD_SPACING: f32 = 8.0;
@@ -637,7 +639,8 @@ struct InstanceCard {
     plugin_type: PluginType,
     selected: bool,
     selected_band: usize,
-    spectrum: Box<[[f32; 1024]; 2]>,
+    collisions: Collisions,
+    spectrum: Box<[[f32; DEFAULT_SPECTRUM_BINS]; 2]>,
     eq_canvas: Option<Box<eq::gui::EqResponseCanvas>>,
     compressor_curves: Option<compressor::gui::ThresholdCurvePoints>,
     history: Option<(Box<bus::PeakHistoryData>, bool)>,
@@ -711,7 +714,7 @@ fn resample_spectrum(source: &[f32], output: &mut [f32]) {
 }
 
 fn instance_card(state: &InstanceState, data: &PluginSharedData) -> InstanceCard {
-    let mut spectrum = Box::new([[-90.0; 1024]; 2]);
+    let mut spectrum = Box::new([[-90.0; DEFAULT_SPECTRUM_BINS]; 2]);
     if let Some(slot) = data.fft_slot() {
         let mut fft = bus::FftData::default();
         if slot.read(&mut fft) {
@@ -793,6 +796,7 @@ fn instance_card(state: &InstanceState, data: &PluginSharedData) -> InstanceCard
         plugin_type: data.plugin_type,
         selected: data.slot_index() == state.selected_slot,
         selected_band: state.band,
+        collisions: Collisions::default(),
         spectrum,
         eq_canvas: eq_canvas.flatten(),
         compressor_curves: compressor_curves.flatten(),
@@ -917,10 +921,12 @@ fn instance_card_view(
         .view()
     } else {
         let (min_curve_db, max_curve_db) = display_range_bounds(display_range_db);
-        let graph = SpectralAnalyzerWidget::<Message, 1024>::new(*card.spectrum, false)
-            .with_db_labels(false)
-            .with_db_range(-72.0, 6.0)
-            .with_curve_db_range(min_curve_db, max_curve_db);
+        let mut graph =
+            SpectralAnalyzerWidget::<Message, DEFAULT_SPECTRUM_BINS>::new(*card.spectrum, false)
+                .with_db_labels(false)
+                .with_db_range(CARD_SPECTRUM_RANGE.0, CARD_SPECTRUM_RANGE.1)
+                .with_curve_db_range(min_curve_db, max_curve_db);
+        graph.collisions = card.collisions.clone();
         let graph = if let Some(curves) = &card.compressor_curves {
             let selected_band = card.selected.then_some(card.selected_band);
             graph
@@ -1017,6 +1023,53 @@ fn instance_card_view(
         .into()
 }
 
+fn magnitude(db: f32, zero: f32) -> f32 {
+    if db.is_finite() && db > SPECTRUM_FLOOR_DB {
+        10.0_f32.powf((db - zero) / 20.0)
+    } else {
+        0.0
+    }
+}
+
+fn collision_alpha(sum: f32, own: f32) -> f32 {
+    if sum <= 1.0 || own <= 1.0 {
+        return 0.0;
+    }
+    // Fade in from this card's zero line even when other instances are loud.
+    0.25 * ((1.0 - own.recip()) * (1.0 - sum.recip())).sqrt()
+}
+
+fn mark_collisions(tracks: &mut [TrackCards], range: f32) {
+    let graph_zero = crate::common::spectrum::spectrum_zero_db(range, CARD_SPECTRUM_RANGE);
+    let mut totals = [0.0; DEFAULT_SPECTRUM_BINS];
+    let mut spectra = Vec::new();
+    for card in tracks.iter_mut().flat_map(|track| &mut track.cards) {
+        if !matches!(card.plugin_type, PluginType::Eq | PluginType::Compressor) {
+            continue;
+        }
+        let (bins, zero) = card.eq_canvas.as_ref().map_or_else(
+            || (card.spectrum[0], graph_zero),
+            |canvas| canvas.collision_spectrum(),
+        );
+        let levels = bins.map(|db| magnitude(db, zero));
+        for (total, level) in totals.iter_mut().zip(levels) {
+            *total += level;
+        }
+        spectra.push((card, levels));
+    }
+    for (card, mut levels) in spectra {
+        for (level, total) in levels.iter_mut().zip(totals) {
+            *level = collision_alpha(total, *level);
+        }
+        let collisions = Collisions::new(&levels);
+        if let Some(canvas) = &mut card.eq_canvas {
+            canvas.collisions = collisions;
+        } else {
+            card.collisions = collisions;
+        }
+    }
+}
+
 fn tracks_view(state: &InstanceState) -> Element<'static, Message> {
     let mut tracks: Vec<TrackCards> = Vec::new();
     for data in &state.instances {
@@ -1034,6 +1087,7 @@ fn tracks_view(state: &InstanceState) -> Element<'static, Message> {
             track.cards.push(card);
         }
     }
+    mark_collisions(&mut tracks, state.display_range_db);
     let display_range_db = state.display_range_db;
     let show_original = state.show_original_signal;
     let show_processed = state.show_processed_signal;
@@ -2123,6 +2177,50 @@ mod tests {
         assert_eq!(points.threshold.len(), 192);
         assert!((points.threshold[0].1 + 12.0).abs() < 0.01);
         assert!((points.threshold[191].1 + 20.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn collisions_use_visible_zero_and_brighten_with_level() {
+        let zero = crate::common::spectrum::spectrum_zero_db(12.0, CARD_SPECTRUM_RANGE);
+        assert!((zero + 22.36).abs() < 0.01);
+        assert_eq!(magnitude(-90.0, zero), 0.0);
+        assert_eq!(collision_alpha(magnitude(zero, zero), 1.0), 0.0);
+        assert_eq!(collision_alpha(1.2, 0.0), 0.0);
+        let peak = magnitude(-15.0, zero);
+        assert!(collision_alpha(peak, peak) > 0.0);
+        let a = magnitude(zero - 5.0, zero);
+        assert_eq!(collision_alpha(a + a, a), 0.0);
+        assert_eq!(collision_alpha(10.0, 1.0), 0.0);
+        assert!(collision_alpha(4.0, 2.0) > collision_alpha(4.0, 1.1));
+        assert!(collision_alpha(5.0, 2.0) > collision_alpha(4.0, 2.0));
+    }
+
+    #[test]
+    fn only_cards_above_their_own_zero_line_turn_red() {
+        let mut cards = Vec::new();
+        for kind in [PluginType::Eq, PluginType::Compressor] {
+            let data = PluginSharedData::new(kind);
+            let mut state = InstanceState::new(data.slot_index(), kind);
+            state.own_eq_levels.post_spectrum[0][41..44].copy_from_slice(&[-26.0, -15.0, -26.0]);
+            let mut card = instance_card(&state, &data);
+            card.spectrum[0][41..44].copy_from_slice(&[-26.0, -26.0, -15.0]);
+            cards.push(card);
+        }
+        let mut tracks = [TrackCards {
+            name: String::new(),
+            cards,
+            selected: false,
+        }];
+        mark_collisions(&mut tracks, 12.0);
+        let cards = &tracks[0].cards;
+        let eq = &cards[0].eq_canvas.as_ref().unwrap().collisions;
+        let compressor = &cards[1].collisions;
+        assert_eq!(eq.intensity(41), 0.0);
+        assert_eq!(compressor.intensity(41), 0.0);
+        assert!(eq.intensity(42) > 0.0);
+        assert_eq!(compressor.intensity(42), 0.0);
+        assert_eq!(eq.intensity(43), 0.0);
+        assert!(compressor.intensity(43) > 0.0);
     }
 
     #[test]
