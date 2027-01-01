@@ -26,10 +26,11 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use maolan_baseview::iced::PollSubNotifier;
 use maolan_clap::events::{InputEvents, OutputEvents};
 use maolan_clap::ffi::{
-    CLAP_AUDIO_PORT_IS_MAIN, CLAP_INVALID_ID, CLAP_PARAM_REQUIRES_PROCESS, CLAP_PROCESS_CONTINUE,
-    clap_audio_port_info, clap_host, clap_id, clap_input_events, clap_istream, clap_ostream,
-    clap_output_events, clap_param_info, clap_plugin, clap_plugin_descriptor, clap_process,
-    clap_process_status, clap_window,
+    CLAP_AUDIO_PORT_IS_MAIN, CLAP_EXT_TRACK_INFO, CLAP_EXT_TRACK_INFO_COMPAT, CLAP_INVALID_ID,
+    CLAP_PARAM_REQUIRES_PROCESS, CLAP_PROCESS_CONTINUE, CLAP_TRACK_INFO_HAS_TRACK_NAME,
+    clap_audio_port_info, clap_host, clap_hostrack_info, clap_id, clap_input_events, clap_istream,
+    clap_ostream, clap_output_events, clap_param_info, clap_plugin, clap_plugin_descriptor,
+    clap_process, clap_process_status, clap_track_info, clap_window,
 };
 use maolan_clap::process::Process;
 use maolan_clap::stream::{IStream, OStream};
@@ -552,6 +553,7 @@ macro_rules! mono_single {
 }
 
 pub struct PluginInstance<S: SharedBase, P: Processor<S>, G: GuiHooks<S>, X: 'static = ()> {
+    host: AtomicPtr<clap_host>,
     pub shared: Arc<S>,
     pub active: AtomicBool,
     processor: AtomicPtr<P>,
@@ -655,6 +657,7 @@ impl<S: SharedBase, P: Processor<S>, G: GuiHooks<S>, X: 'static> PluginInstance<
             })
             .unwrap_or((None, None));
         shared.on_instance_created(bus_data);
+        refresh_bus_track_name(host, bus_data);
         Self::build(host, ports, shared, bus_id, bus_data, extras)
     }
 
@@ -689,11 +692,12 @@ impl<S: SharedBase, P: Processor<S>, G: GuiHooks<S>, X: 'static> PluginInstance<
             })
             .unwrap_or((None, None));
         shared.on_instance_created(bus_data);
+        refresh_bus_track_name(host, bus_data);
         Self::build(host, ports, shared, bus_id, bus_data, X::default())
     }
 
     fn build(
-        _host: *const clap_host,
+        host: *const clap_host,
         ports: PortConfig,
         shared: Arc<S>,
         bus_id: Option<bus::InstanceId>,
@@ -701,6 +705,7 @@ impl<S: SharedBase, P: Processor<S>, G: GuiHooks<S>, X: 'static> PluginInstance<
         extras: X,
     ) -> Self {
         Self {
+            host: AtomicPtr::new(host.cast_mut()),
             shared,
             active: AtomicBool::new(false),
             processor: AtomicPtr::new(null_mut()),
@@ -746,6 +751,61 @@ pub unsafe fn instance<'a, S: SharedBase, P: Processor<S>, G: GuiHooks<S>, X: 's
     plugin: *const clap_plugin,
 ) -> &'a mut PluginInstance<S, P, G, X> {
     unsafe { &mut *((*plugin).plugin_data as *mut PluginInstance<S, P, G, X>) }
+}
+
+fn host_track_name(host: *const clap_host) -> Option<String> {
+    if host.is_null() {
+        return None;
+    }
+    for extension_id in [CLAP_EXT_TRACK_INFO, CLAP_EXT_TRACK_INFO_COMPAT] {
+        unsafe {
+            let get_extension = (*host).get_extension?;
+            let extension = get_extension(host, extension_id.as_ptr());
+            if extension.is_null() {
+                continue;
+            }
+            let get = (*(extension as *const clap_hostrack_info)).get?;
+            let mut info: clap_track_info = std::mem::zeroed();
+            if !get(host, &mut info) || info.flags & u64::from(CLAP_TRACK_INFO_HAS_TRACK_NAME) == 0
+            {
+                continue;
+            }
+            let bytes = info
+                .name
+                .iter()
+                .take_while(|&&byte| byte != 0)
+                .map(|&byte| byte as u8)
+                .collect::<Vec<_>>();
+            let name = String::from_utf8_lossy(&bytes).trim().to_string();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+    }
+    None
+}
+
+fn refresh_bus_track_name(host: *const clap_host, data: Option<bus::PluginSharedData>) {
+    if let (Some(data), Some(name)) = (data, host_track_name(host)) {
+        bus::update_track_name(data.slot_index(), &name);
+    }
+}
+
+/// # Safety
+///
+/// `plugin` must be a valid pointer created by this harness.
+pub unsafe extern "C-unwind" fn plugin_track_info_changed<
+    S: SharedBase,
+    P: Processor<S>,
+    G: GuiHooks<S>,
+>(
+    plugin: *const clap_plugin,
+) {
+    if plugin.is_null() {
+        return;
+    }
+    let instance = unsafe { instance::<S, P, G, ()>(plugin) };
+    refresh_bus_track_name(instance.host.load(Ordering::Acquire), instance.bus_data);
 }
 
 /// CLAP vtable callback; called by the host with a valid `plugin` pointer
@@ -1718,20 +1778,30 @@ macro_rules! clap_latency_ext {
     };
 }
 
+#[macro_export]
+macro_rules! clap_track_info_ext {
+    ($S:ty, $P:ty, $G:ty) => {
+        static TRACK_INFO_EXT: maolan_clap::ffi::clap_pluginrack_info =
+            maolan_clap::ffi::clap_pluginrack_info {
+                changed: Some(
+                    $crate::common::clap_harness::plugin_track_info_changed::<$S, $P, $G>,
+                ),
+            };
+    };
+}
+
 /// Generates `create_plugin_impl` and the exported `clap_create_plugin` entry
 /// point for a plugin. The surrounding module must have `DESCRIPTOR` (from
 /// [`clap_descriptor!`]) and `PLUGIN_ID` in scope.
 #[macro_export]
 macro_rules! clap_create_fn {
     ($S:ty, $P:ty, $G:ty, $ports:expr $(,)?) => {
-        $crate::clap_create_fn!(@impl $S, $P, $G, $ports,
-            $crate::common::clap_harness::PluginInstance::<$S, $P, $G>::new(host, $ports));
+        $crate::clap_create_fn!(@impl $S, $P, $G, $ports, None);
     };
     ($S:ty, $P:ty, $G:ty, $ports:expr, bus $bus:expr $(,)?) => {
-        $crate::clap_create_fn!(@impl $S, $P, $G, $ports,
-            $crate::common::clap_harness::PluginInstance::<$S, $P, $G>::new_with_bus(host, $ports, $bus));
+        $crate::clap_create_fn!(@impl $S, $P, $G, $ports, Some($bus));
     };
-    (@impl $S:ty, $P:ty, $G:ty, $ports:expr, $new:expr) => {
+    (@impl $S:ty, $P:ty, $G:ty, $ports:expr, $bus:expr) => {
         unsafe fn create_plugin_impl(
             host: *const clap_host,
             plugin_id: *const c_char,
@@ -1743,9 +1813,14 @@ macro_rules! clap_create_fn {
             if plugin_id != unsafe { std::ffi::CStr::from_ptr(PLUGIN_ID.as_ptr().cast()) } {
                 return std::ptr::null();
             }
-            let instance = Box::new(
-                $crate::common::clap_harness::PluginInstance::<$S, $P, $G>::new(host, $ports),
-            );
+            let bus_data: Option<$crate::common::bus::PluginSharedData> = $bus;
+            let instance = Box::new(if let Some(bus_data) = bus_data {
+                $crate::common::clap_harness::PluginInstance::<$S, $P, $G>::new_with_bus(
+                    host, $ports, bus_data,
+                )
+            } else {
+                $crate::common::clap_harness::PluginInstance::<$S, $P, $G>::new(host, $ports)
+            });
             let plugin = Box::new(clap_plugin {
                 desc: &raw const DESCRIPTOR.0,
                 plugin_data: Box::into_raw(instance).cast(),

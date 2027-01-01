@@ -6,14 +6,14 @@ use std::{
 use maolan_clap::{
     ffi::{
         CLAP_EXT_AUDIO_PORTS, CLAP_EXT_GUI, CLAP_EXT_LATENCY, CLAP_EXT_PARAMS, CLAP_EXT_STATE,
-        CLAP_EXT_TAIL, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_STEREO,
-        CLAP_PROCESS_CONTINUE, CLAP_VERSION, clap_host, clap_plugin, clap_plugin_descriptor,
-        clap_process_status,
+        CLAP_EXT_TAIL, CLAP_EXT_TRACK_INFO, CLAP_EXT_TRACK_INFO_COMPAT,
+        CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_STEREO, CLAP_PROCESS_CONTINUE,
+        CLAP_VERSION, clap_host, clap_plugin, clap_plugin_descriptor, clap_process_status,
     },
     process::Process,
 };
 
-use crate::common::{apply_param_events, emit_pending_param_events_to_host};
+use crate::common::{apply_param_events, bus, emit_pending_param_events_to_host, remote};
 use crate::limiter::{
     dsp::Limiter,
     gui::GuiBridge,
@@ -27,7 +27,7 @@ use crate::common::clap_harness::{
 };
 use crate::{
     clap_create_fn, clap_descriptor, clap_gui_ext, clap_params_ext, clap_state_ext, clap_tail_ext,
-    mono_pair,
+    clap_track_info_ext, mono_pair,
 };
 const PLUGIN_ID: &[u8] = b"rs.maolan.limiter\0";
 const PLUGIN_NAME: &[u8] = b"Maolan Limiter\0";
@@ -57,6 +57,7 @@ clap_descriptor!(META);
 #[derive(Debug)]
 pub struct SharedState {
     core: ParamSharedState<ParamId>,
+    own_slot: std::sync::atomic::AtomicU32,
     pub peak_write_index: std::sync::atomic::AtomicU64,
     pub peak_write_position: portable_atomic::AtomicF32,
     pub input_peak_samples_left: [portable_atomic::AtomicF32; WAVEFORM_POINTS],
@@ -69,13 +70,13 @@ pub struct SharedState {
     pub input_level_right_db: portable_atomic::AtomicF32,
     pub output_level_left_db: portable_atomic::AtomicF32,
     pub output_level_right_db: portable_atomic::AtomicF32,
-    pub channels: std::sync::atomic::AtomicU32,
 }
 
 impl Default for SharedState {
     fn default() -> Self {
         Self {
             core: ParamSharedState::default(),
+            own_slot: std::sync::atomic::AtomicU32::new(u32::MAX),
             peak_write_index: std::sync::atomic::AtomicU64::new(0),
             peak_write_position: portable_atomic::AtomicF32::new(0.0),
             input_peak_samples_left: std::array::from_fn(|_| portable_atomic::AtomicF32::new(0.0)),
@@ -90,7 +91,6 @@ impl Default for SharedState {
             input_level_right_db: portable_atomic::AtomicF32::new(-90.0),
             output_level_left_db: portable_atomic::AtomicF32::new(-90.0),
             output_level_right_db: portable_atomic::AtomicF32::new(-90.0),
-            channels: std::sync::atomic::AtomicU32::new(2),
         }
     }
 }
@@ -126,13 +126,9 @@ impl SharedBase for SharedState {
         self.core.request_gui_closed();
     }
 
-    fn on_param_set(&self, param_index: usize) {
-        if param_index == ParamId::Channels.as_index() {
-            self.sync_channels_from_params();
-            self.core.request_audio_ports_rescan();
-        }
-        if param_index == ParamId::Lookahead.as_index() {
-            self.core.request_latency_changed();
+    fn on_instance_created(&self, bus_data: Option<bus::PluginSharedData>) {
+        if let Some(data) = bus_data {
+            self.set_own_slot(data.slot_index());
         }
     }
 }
@@ -159,21 +155,32 @@ impl ParamSpec for ParamId {
     fn parse_param_text(id: Self, text: &str) -> Option<f64> {
         parse_param_text(id, text)
     }
+
+    fn on_param_set(id: Self, shared: &ParamSharedState<Self>) {
+        match id {
+            ParamId::Channels => shared.request_audio_ports_rescan(),
+            ParamId::Lookahead => shared.request_latency_changed(),
+            _ => {}
+        }
+    }
 }
 
 impl SharedState {
-    /// No-op: the limiter processor rebuilds its DSP params from the store
-    /// every block, so there is no version counter to bump; kept so the
-    /// shared `impl_param_presets!` load path applies uniformly.
-    pub fn bump_params_version(&self) {}
+    pub fn set_own_slot(&self, slot: u32) {
+        self.own_slot.store(slot, Ordering::Release);
+    }
+
+    pub fn own_slot(&self) -> u32 {
+        self.own_slot.load(Ordering::Acquire)
+    }
+
+    pub fn bump_params_version(&self) {
+        self.core.request_audio_ports_rescan();
+        self.core.request_latency_changed();
+    }
 
     fn core_sample_rate(&self) -> f64 {
         self.core.sample_rate()
-    }
-
-    pub fn sync_channels_from_params(&self) {
-        let channels = channel_count_from_value(self.params.get(ParamId::Channels));
-        self.channels.store(channels, Ordering::Release);
     }
 
     pub fn display_timing(&self) -> (f32, f32) {
@@ -181,6 +188,25 @@ impl SharedState {
             self.peak_write_position.load(Ordering::Acquire),
             (self.core.sample_rate() as f32 / WAVEFORM_DECIMATION as f32).max(1.0),
         )
+    }
+
+    fn history_snapshot(&self) -> bus::PeakHistoryData {
+        bus::PeakHistoryData {
+            write_index: self.peak_write_index.load(Ordering::Acquire),
+            write_position: self.peak_write_position.load(Ordering::Acquire),
+            _padding: 0,
+            input_peaks: std::array::from_fn(|channel| {
+                std::array::from_fn(|index| self.input_peak_sample(channel, index))
+            }),
+            output_peaks: std::array::from_fn(|channel| {
+                std::array::from_fn(|index| self.output_peak_sample(channel, index))
+            }),
+            reduction: std::array::from_fn(|channel| {
+                std::array::from_fn(|index| self.reduction_sample(channel, index))
+            }),
+            input_levels: self.input_levels_db(),
+            output_levels: self.output_levels_db(),
+        }
     }
 
     pub fn input_peak_sample(&self, channel: usize, index: usize) -> f32 {
@@ -270,6 +296,9 @@ struct AudioProcessor {
     output_peak_right: f32,
     reduction_left_db: f32,
     reduction_right_db: f32,
+    bus_data: Option<bus::PluginSharedData>,
+    published_parameters: bus::PluginParameters,
+    last_remote_params_revision: u64,
 }
 
 fn limiter_params_from_shared(shared: &SharedState) -> crate::limiter::dsp::LimiterParams {
@@ -307,8 +336,12 @@ fn channel_count_from_value(value: f64) -> u32 {
     (value.round() as u32).clamp(1, 2)
 }
 
+fn audio_port_count(shared: &SharedState) -> u32 {
+    channel_count_from_value(shared.params.get(ParamId::Channels))
+}
+
 impl AudioProcessor {
-    fn new(sample_rate: f64, max_frames: u32) -> Self {
+    fn new(sample_rate: f64, max_frames: u32, bus_data: Option<bus::PluginSharedData>) -> Self {
         let mut dsp = Limiter::default();
         dsp.set_sample_rate(sample_rate);
         Self {
@@ -324,6 +357,9 @@ impl AudioProcessor {
             output_peak_right: 0.0,
             reduction_left_db: 0.0,
             reduction_right_db: 0.0,
+            bus_data,
+            published_parameters: bus::PluginParameters::default(),
+            last_remote_params_revision: 0,
         }
     }
 
@@ -334,11 +370,23 @@ impl AudioProcessor {
     fn _apply_params(&mut self, _shared: &SharedState) {}
 
     fn process(&mut self, shared: &SharedState, process: &mut Process) -> clap_process_status {
+        if let Some(commands) =
+            remote::take_remote_commands(shared.own_slot(), &mut self.last_remote_params_revision)
+        {
+            remote::apply_command_values(commands, |id, value| {
+                crate::common::SharedStateExt::set_param_from_host(shared, id, value);
+            });
+        }
         apply_param_events(shared, &process.in_events(), sanitize_param_value);
         {
             let mut out_events = process.out_events();
             emit_pending_param_events_to_host(shared, &mut out_events);
         }
+        remote::publish_parameters(
+            &shared.core,
+            shared.own_slot(),
+            &mut self.published_parameters,
+        );
 
         let frames = process.frames_count() as usize;
         if self.temp_left.len() < frames {
@@ -437,6 +485,13 @@ impl AudioProcessor {
         shared
             .peak_write_position
             .store(latest_written + written, Ordering::Release);
+        if bus::needs(bus::NEED_HISTORY)
+            && let Some(bus) = &self.bus_data
+            && let Some(slot) = bus.history_slot()
+        {
+            let snapshot = shared.history_snapshot();
+            slot.write(|history| *history = snapshot);
+        }
 
         CLAP_PROCESS_CONTINUE
     }
@@ -499,9 +554,9 @@ impl Processor<SharedState> for AudioProcessor {
     fn new(
         sample_rate: f64,
         max_frames: u32,
-        _bus_data: Option<crate::common::bus::PluginSharedData>,
+        bus_data: Option<crate::common::bus::PluginSharedData>,
     ) -> Self {
-        AudioProcessor::new(sample_rate, max_frames)
+        AudioProcessor::new(sample_rate, max_frames, bus_data)
     }
 
     fn reset(&mut self) {
@@ -523,6 +578,7 @@ impl StateHooks<SharedState> for PluginState {
             return false;
         };
         state.apply(&shared.params);
+        shared.bump_params_version();
         true
     }
 }
@@ -537,7 +593,7 @@ unsafe extern "C-unwind" fn ext_audio_ports_count(
     let instance = unsafe {
         crate::common::clap_harness::instance::<SharedState, AudioProcessor, GuiBridge, ()>(plugin)
     };
-    instance.shared.channels.load(Ordering::Acquire)
+    audio_port_count(&instance.shared)
 }
 
 unsafe extern "C-unwind" fn ext_audio_ports_get(
@@ -552,7 +608,7 @@ unsafe extern "C-unwind" fn ext_audio_ports_get(
     let instance = unsafe {
         crate::common::clap_harness::instance::<SharedState, AudioProcessor, GuiBridge, ()>(plugin)
     };
-    let channels = instance.shared.channels.load(Ordering::Acquire);
+    let channels = audio_port_count(&instance.shared);
     if index >= channels {
         return false;
     }
@@ -603,6 +659,7 @@ clap_params_ext!(SharedState, AudioProcessor, GuiBridge);
 clap_state_ext!(SharedState, AudioProcessor, GuiBridge, PluginState);
 clap_tail_ext!(SharedState, AudioProcessor, GuiBridge, 0);
 clap_gui_ext!(SharedState, AudioProcessor, GuiBridge);
+clap_track_info_ext!(SharedState, AudioProcessor, GuiBridge);
 
 unsafe extern "C-unwind" fn plugin_get_extension(
     plugin: *const clap_plugin,
@@ -622,6 +679,8 @@ unsafe extern "C-unwind" fn plugin_get_extension(
         &raw const LATENCY_EXT as *const _ as *const c_void
     } else if id == CLAP_EXT_TAIL {
         &raw const TAIL_EXT as *const _ as *const c_void
+    } else if id == CLAP_EXT_TRACK_INFO || id == CLAP_EXT_TRACK_INFO_COMPAT {
+        &raw const TRACK_INFO_EXT as *const _ as *const c_void
     } else if id == CLAP_EXT_GUI {
         &raw const GUI_EXT as *const _ as *const c_void
     } else {
@@ -634,4 +693,32 @@ const PORTS: PortConfig = PortConfig {
     outputs: mono_pair!("", ""),
 };
 
-clap_create_fn!(SharedState, AudioProcessor, GuiBridge, PORTS,);
+clap_create_fn!(
+    SharedState,
+    AudioProcessor,
+    GuiBridge,
+    PORTS,
+    bus bus::PluginSharedData::new(bus::PluginType::Limiter).with_history()
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::common::SharedStateExt;
+
+    #[test]
+    fn channel_changes_update_audio_port_count_for_gui_and_host() {
+        let shared = SharedState::default();
+        assert_eq!(audio_port_count(&shared), 2);
+
+        shared.set_param_outbound_only(ParamId::Channels, 1.0);
+        assert_eq!(audio_port_count(&shared), 1);
+
+        <SharedState as SharedStateExt<ParamId>>::set_param_from_host(
+            &shared,
+            ParamId::Channels,
+            2.0,
+        );
+        assert_eq!(audio_port_count(&shared), 2);
+    }
+}

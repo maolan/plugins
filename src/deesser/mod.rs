@@ -1,6 +1,6 @@
 pub mod dsp;
 pub mod gui;
-mod params;
+pub mod params;
 mod plugin;
 mod state;
 

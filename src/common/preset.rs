@@ -296,6 +296,20 @@ fn sanitize_file_stem(name: &str) -> String {
 /// the top of the plugin editor view; map `Msg` into the plugin's message
 /// type with a `From` impl.
 pub fn bar<'a, M: From<Msg> + Clone + 'a>(ui: &'a PresetUi) -> Element<'a, M> {
+    bar_impl(ui, None)
+}
+
+pub fn bar_with<'a, M: From<Msg> + Clone + 'a>(
+    ui: &'a PresetUi,
+    suffix: Element<'a, M>,
+) -> Element<'a, M> {
+    bar_impl(ui, Some(suffix))
+}
+
+fn bar_impl<'a, M: From<Msg> + Clone + 'a>(
+    ui: &'a PresetUi,
+    suffix: Option<Element<'a, M>>,
+) -> Element<'a, M> {
     let name_input = text_input("Preset name", &ui.name)
         .on_input(|name| M::from(Msg::NameChanged(name)))
         .on_submit(M::from(Msg::Save))
@@ -311,18 +325,19 @@ pub fn bar<'a, M: From<Msg> + Clone + 'a>(ui: &'a PresetUi) -> Element<'a, M> {
     let delete_button = button(text("Delete").size(11))
         .on_press_maybe(ui.selected.clone().map(|_| M::from(Msg::Delete)));
 
-    let mut content = column![
-        row![
-            name_input,
-            save_button,
-            preset_pick,
-            load_button,
-            delete_button
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center)
+    let mut controls = row![
+        name_input,
+        save_button,
+        preset_pick,
+        load_button,
+        delete_button
     ]
-    .spacing(4);
+    .spacing(8)
+    .align_y(Alignment::Center);
+    if let Some(suffix) = suffix {
+        controls = controls.push(suffix);
+    }
+    let mut content = column![controls].spacing(4);
 
     if let Some(status) = &ui.status {
         content = content.push(text(status).size(11));

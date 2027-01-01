@@ -6,16 +6,17 @@ use std::{
 use maolan_clap::{
     ffi::{
         CLAP_EXT_AUDIO_PORTS, CLAP_EXT_GUI, CLAP_EXT_PARAMS, CLAP_EXT_STATE, CLAP_EXT_TAIL,
-        CLAP_PLUGIN_FEATURE_AUDIO_EFFECT, CLAP_PLUGIN_FEATURE_COMPRESSOR, CLAP_PLUGIN_FEATURE_MONO,
-        CLAP_PLUGIN_FEATURE_STEREO, CLAP_PROCESS_CONTINUE, CLAP_VERSION, clap_host, clap_plugin,
-        clap_plugin_descriptor, clap_process_status,
+        CLAP_EXT_TRACK_INFO, CLAP_EXT_TRACK_INFO_COMPAT, CLAP_PLUGIN_FEATURE_AUDIO_EFFECT,
+        CLAP_PLUGIN_FEATURE_COMPRESSOR, CLAP_PLUGIN_FEATURE_MONO, CLAP_PLUGIN_FEATURE_STEREO,
+        CLAP_PROCESS_CONTINUE, CLAP_VERSION, clap_host, clap_plugin, clap_plugin_descriptor,
+        clap_process_status,
     },
     process::Process,
 };
 
 use crate::common::{SharedStateExt, emit_pending_param_events_to_host};
 use crate::common::{
-    bus,
+    bus, remote,
     spectrum::{DEFAULT_SPECTRUM_BINS, StereoSpectrumAnalyzer},
 };
 use crate::compressor::{
@@ -31,7 +32,7 @@ use crate::common::clap_harness::{
 };
 use crate::{
     clap_create_fn, clap_descriptor, clap_gui_ext, clap_params_ext, clap_state_ext, clap_tail_ext,
-    mono_pair,
+    clap_track_info_ext, mono_pair,
 };
 const PLUGIN_ID: &[u8] = b"rs.maolan.compressor\0";
 const PLUGIN_NAME: &[u8] = b"Maolan Compressor\0";
@@ -130,6 +131,7 @@ impl SharedBase for SharedState {
     fn on_instance_created(&self, bus_data: Option<crate::common::bus::PluginSharedData>) {
         if let Some(data) = bus_data {
             self.set_own_slot(data.slot_index());
+            self.publish_parameters();
         }
     }
 }
@@ -195,6 +197,15 @@ impl ParamSpec for ParamId {
 }
 
 impl SharedState {
+    fn publish_parameters(&self) {
+        let slot = self.own_slot();
+        let mut current = bus::PluginParameters::default();
+        bus::read_plugin_parameters(slot, &mut current);
+        let mut parameters = remote::parameter_snapshot(&self.core);
+        parameters.revision = current.revision.wrapping_add(1).max(1);
+        bus::write_plugin_parameters(slot, &parameters);
+    }
+
     pub fn set_param_outbound_only(&self, id: ParamId, value: f64) {
         self.core.set_param_outbound_only(id, value);
         self.bump_params_version();
@@ -202,6 +213,7 @@ impl SharedState {
             self.sync_channels_from_params();
             self.core.request_audio_ports_rescan();
         }
+        self.publish_parameters();
     }
 
     pub fn sample_rate(&self) -> f32 {
@@ -286,6 +298,8 @@ struct AudioProcessor {
     spectrum: StereoSpectrumAnalyzer<DEFAULT_SPECTRUM_BINS>,
     spectrum_samples_since_update: usize,
     last_params_version: u64,
+    published_parameters: bus::PluginParameters,
+    last_remote_params_revision: u64,
 }
 
 impl AudioProcessor {
@@ -302,6 +316,8 @@ impl AudioProcessor {
             spectrum: StereoSpectrumAnalyzer::new(),
             spectrum_samples_since_update: 0,
             last_params_version: 0,
+            published_parameters: bus::PluginParameters::default(),
+            last_remote_params_revision: 0,
         }
     }
 
@@ -359,6 +375,13 @@ impl AudioProcessor {
     }
 
     fn process(&mut self, shared: &SharedState, process: &mut Process) -> clap_process_status {
+        if let Some(commands) =
+            remote::take_remote_commands(shared.own_slot(), &mut self.last_remote_params_revision)
+        {
+            remote::apply_command_values(commands, |id, value| {
+                SharedStateExt::set_param_from_host(shared, id, value);
+            });
+        }
         let mut changed_params: [Option<(ParamId, f64)>; 32] = [None; 32];
         let overflow = apply_param_events_compressor(
             shared,
@@ -395,6 +418,11 @@ impl AudioProcessor {
             }
             self.last_params_version = params_version;
         }
+        remote::publish_parameters(
+            &shared.core,
+            shared.own_slot(),
+            &mut self.published_parameters,
+        );
 
         let frames = process.frames_count() as usize;
         if self.temp_left.len() < frames {
@@ -1007,6 +1035,7 @@ impl StateHooks<SharedState> for PluginState {
         shared.sync_channels_from_params();
         shared.bump_params_version();
         shared.core.request_audio_ports_rescan();
+        shared.publish_parameters();
         true
     }
 }
@@ -1090,6 +1119,7 @@ clap_params_ext!(SharedState, AudioProcessor, GuiBridge);
 clap_state_ext!(SharedState, AudioProcessor, GuiBridge, PluginState);
 clap_tail_ext!(SharedState, AudioProcessor, GuiBridge, 0);
 clap_gui_ext!(SharedState, AudioProcessor, GuiBridge);
+clap_track_info_ext!(SharedState, AudioProcessor, GuiBridge);
 
 unsafe extern "C-unwind" fn plugin_get_extension(
     plugin: *const clap_plugin,
@@ -1107,6 +1137,8 @@ unsafe extern "C-unwind" fn plugin_get_extension(
         &raw const STATE_EXT as *const _ as *const c_void
     } else if id == CLAP_EXT_TAIL {
         &raw const TAIL_EXT as *const _ as *const c_void
+    } else if id == CLAP_EXT_TRACK_INFO || id == CLAP_EXT_TRACK_INFO_COMPAT {
+        &raw const TRACK_INFO_EXT as *const _ as *const c_void
     } else if id == CLAP_EXT_GUI {
         &raw const GUI_EXT as *const _ as *const c_void
     } else {
@@ -1119,7 +1151,15 @@ const PORTS: PortConfig = PortConfig {
     outputs: mono_pair!("out", "out_r"),
 };
 
-clap_create_fn!(SharedState, AudioProcessor, GuiBridge, PORTS,);
+clap_create_fn!(
+    SharedState,
+    AudioProcessor,
+    GuiBridge,
+    PORTS,
+    bus bus::PluginSharedData::new(bus::PluginType::Compressor)
+        .with_fft(bus::FftData::default())
+        .with_gr(bus::CompressorGrData::default())
+);
 
 #[cfg(test)]
 mod tests {

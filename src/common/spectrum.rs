@@ -250,7 +250,9 @@ pub struct SpectralAnalyzerWidget<Message, const BINS: usize> {
     pub stereo: bool,
     pub display_range_db: f32,
     pub db_range: Option<(f32, f32)>,
+    pub curve_db_range: Option<(f32, f32)>,
     pub show_db_labels: bool,
+    pub show_note_markers: bool,
     pub markers: Vec<SpectrumMarker<Message>>,
     pub threshold_curves: Vec<SpectrumThresholdCurve<Message>>,
     pub gain_reduction_db: Vec<f32>,
@@ -268,7 +270,9 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
             stereo,
             display_range_db: Self::DEFAULT_DISPLAY_RANGE_DB,
             db_range: None,
+            curve_db_range: None,
             show_db_labels: true,
+            show_note_markers: false,
             markers: Vec::new(),
             threshold_curves: Vec::new(),
             gain_reduction_db: Vec::new(),
@@ -294,8 +298,18 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
         self
     }
 
+    pub fn with_curve_db_range(mut self, min_db: f32, max_db: f32) -> Self {
+        self.curve_db_range = Some((min_db.min(max_db - 1.0), max_db));
+        self
+    }
+
     pub fn with_db_labels(mut self, show: bool) -> Self {
         self.show_db_labels = show;
+        self
+    }
+
+    pub fn with_note_markers(mut self) -> Self {
+        self.show_note_markers = true;
         self
     }
 
@@ -343,7 +357,7 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
     }
 
     fn min_db(&self) -> f32 {
-        if let Some((min, _)) = self.db_range {
+        if let Some((min, _)) = self.curve_db_range.or(self.db_range) {
             min
         } else if self.display_range_db > 0.0 {
             display_range_bounds(self.display_range_db).0
@@ -353,7 +367,7 @@ impl<Message: Clone + 'static, const BINS: usize> SpectralAnalyzerWidget<Message
     }
 
     fn max_db(&self) -> f32 {
-        if let Some((_, max)) = self.db_range {
+        if let Some((_, max)) = self.curve_db_range.or(self.db_range) {
             max
         } else if self.display_range_db > 0.0 {
             display_range_bounds(self.display_range_db).1
@@ -905,6 +919,36 @@ impl<Message: Clone + 'static, const BINS: usize> Program<Message>
                 size: 9.0.into(),
                 ..Text::default()
             });
+        }
+
+        if self.show_note_markers {
+            for midi in 21..=132_i32 {
+                let freq = 440.0 * ((midi - 69) as f32 / 12.0).exp2();
+                if !(SPECTRUM_MIN_FREQ_HZ..=SPECTRUM_MAX_FREQ_HZ).contains(&freq) {
+                    continue;
+                }
+                let x = Self::freq_to_x(freq, local_bounds);
+                let is_c = midi % 12 == 0;
+                let key = Path::line(
+                    Point::new(x, 0.0),
+                    Point::new(x, if is_c { 8.0 } else { 5.0 }),
+                );
+                frame.stroke(
+                    &key,
+                    canvas_module::Stroke::default()
+                        .with_color(Color::from_rgba(0.72, 0.76, 0.82, 0.30))
+                        .with_width(1.0),
+                );
+                if is_c {
+                    frame.fill_text(Text {
+                        content: format!("C{}", midi / 12 - 1),
+                        position: Point::new(x + 2.0, 9.0),
+                        color: Color::from_rgba(0.72, 0.76, 0.82, 0.40),
+                        size: 8.0.into(),
+                        ..Text::default()
+                    });
+                }
+            }
         }
 
         for (index, marker_data) in self.markers.iter().enumerate() {

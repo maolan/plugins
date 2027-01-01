@@ -1,18 +1,15 @@
-use maolan_widgets::knob::Knob;
-use maolan_widgets::vertical_slider::{VerticalSlider, vertical_slider};
 use maolan_widgets::vertical_ticks::vertical_ticks;
 use maolan_widgets::vu_meter::vu_meter;
 
 use crate::common::{
     bus,
+    instances::{self, InstanceState},
     preset::{self, PresetProvider, PresetUi},
     spectrum::{db_to_y, display_range_bounds, freq_to_x, x_to_freq, y_to_db},
 };
 use crate::eq::dsp::{self, Biquad};
-use crate::eq::params::{PARAMS, ParamId, ParamIdExt};
+use crate::eq::params::{ParamId, ParamIdExt};
 use crate::eq::plugin::{SPECTRUM_BINS, SharedState, levels_snapshot, parameter_snapshot};
-
-use maolan_widgets::multi_toggler::horizontal_multi_toggler;
 
 use maolan_baseview::iced::{
     Alignment, Color, Element, Event, Length, Point, Rectangle, Renderer, Task, Theme,
@@ -22,7 +19,7 @@ use maolan_baseview::iced::{
     widget::{
         canvas,
         canvas::{Action as CanvasAction, Frame, Geometry, Path, Program, Text},
-        column, container, mouse_area, responsive, row, scrollable, text,
+        column, container, row,
     },
 };
 use std::{
@@ -226,40 +223,6 @@ impl From<Slope> for u8 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChannelMode {
-    Mono,
-    Stereo,
-}
-
-impl std::fmt::Display for ChannelMode {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ChannelMode::Mono => write!(f, "Mono"),
-            ChannelMode::Stereo => write!(f, "Stereo"),
-        }
-    }
-}
-
-impl From<u32> for ChannelMode {
-    fn from(v: u32) -> Self {
-        if v >= 2 {
-            ChannelMode::Stereo
-        } else {
-            ChannelMode::Mono
-        }
-    }
-}
-
-impl From<ChannelMode> for u32 {
-    fn from(mode: ChannelMode) -> Self {
-        match mode {
-            ChannelMode::Mono => 1,
-            ChannelMode::Stereo => 2,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub enum Message {
     SetParam(ParamId, f32),
@@ -268,7 +231,6 @@ pub enum Message {
     StartBandDynamicTarget(usize, f32, f32),
     SetBandDynamicTarget(usize, f32),
     EndBandDrag(usize),
-    SetBoolParam(ParamId, bool),
     ReleaseParam(ParamId),
     CreateBand(f32, f32),
     SelectBand(usize),
@@ -277,21 +239,15 @@ pub enum Message {
     ToggleListen(usize),
     DeselectBand,
     DeleteBand,
-    SetChannels(ChannelMode),
-    TogglePreSpectrum,
-    TogglePostSpectrum,
-    ToggleFreeze,
-    SetDisplayRange(f32),
-    SetTilt(f32),
     ToggleSketchMode,
     BeginSketch,
     ApplySketch(Vec<(f32, f32)>),
     CopyBands,
     PasteBands,
-    SetMatchPeer(u32),
     ApplyEqMatch,
     ToggleInstanceList,
     SelectInstance(u32),
+    Instances(instances::Message),
     NoOp,
     UiTick,
     Preset(preset::Msg),
@@ -304,14 +260,14 @@ impl From<preset::Msg> for Message {
 }
 
 #[derive(Clone)]
-struct EqInstancePreview {
+struct PluginInstancePreview {
     data: bus::PluginSharedData,
-    label: String,
 }
 
 struct State {
     shared: Arc<SharedState<ParamId>>,
     active_slot: u32,
+    selected_slot: u32,
     active_params: bus::EqParameters,
     active_levels: bus::EqLevels,
     selected_band: Option<usize>,
@@ -324,20 +280,15 @@ struct State {
 
     last_registry_version: u64,
 
-    show_pre_spectrum: bool,
-    show_post_spectrum: bool,
-    spectrum_frozen: bool,
-    tilt_db_per_oct: f32,
-    display_range_db: f32,
     pre_spectrum_db: [[f32; SPECTRUM_BINS]; 2],
     post_spectrum_db: [[f32; SPECTRUM_BINS]; 2],
     band_gr_db: [f32; 32],
     sketch_mode: bool,
     last_sketch: Vec<(f32, f32)>,
     eq_peers: Vec<bus::PluginSharedData>,
-    eq_instances: Vec<EqInstancePreview>,
-    match_peer: Option<u32>,
+    plugin_instances: Vec<PluginInstancePreview>,
     show_instances: bool,
+    instances: InstanceState,
     ghost_peer: Option<u32>,
     ghost_bands: Vec<bus::EqBand>,
     preset_ui: PresetUi,
@@ -345,7 +296,7 @@ struct State {
 
 impl Drop for State {
     fn drop(&mut self) {
-        bus::remove_needs(bus::NEED_FFT);
+        bus::remove_needs(bus::NEED_FFT | bus::NEED_HISTORY);
     }
 }
 
@@ -450,6 +401,7 @@ impl State {
     }
 
     fn select_instance(&mut self, slot: u32) {
+        self.selected_slot = slot;
         self.active_slot = if slot == self.shared.own_slot() {
             u32::MAX
         } else {
@@ -480,7 +432,7 @@ impl State {
             }
             bus::read_eq_levels(self.active_slot(), &mut self.active_levels);
         }
-        if !self.spectrum_frozen {
+        if !self.instances.spectrum_frozen() {
             self.pre_spectrum_db = self.active_levels.pre_spectrum;
             self.post_spectrum_db = self.active_levels.post_spectrum;
         }
@@ -490,11 +442,14 @@ impl State {
 }
 
 fn init(shared: Arc<SharedState<ParamId>>) -> (State, Task<Message>) {
-    bus::add_needs(bus::NEED_FFT);
+    bus::add_needs(bus::NEED_FFT | bus::NEED_HISTORY);
+    let selected_slot = shared.own_slot();
     (
         State {
+            instances: InstanceState::new(selected_slot, bus::PluginType::Eq),
             shared,
             active_slot: u32::MAX,
+            selected_slot,
             active_params: bus::EqParameters::default(),
             active_levels: bus::EqLevels::default(),
             selected_band: None,
@@ -503,19 +458,13 @@ fn init(shared: Arc<SharedState<ParamId>>) -> (State, Task<Message>) {
             bus_peers: Vec::new(),
             collision_scores: [0.0; 32],
             last_registry_version: 0,
-            show_pre_spectrum: false,
-            show_post_spectrum: true,
-            spectrum_frozen: false,
-            tilt_db_per_oct: 0.0,
-            display_range_db: 12.0,
             pre_spectrum_db: [[-90.0; SPECTRUM_BINS]; 2],
             post_spectrum_db: [[-90.0; SPECTRUM_BINS]; 2],
             band_gr_db: [0.0; 32],
             sketch_mode: false,
             last_sketch: Vec::new(),
             eq_peers: Vec::new(),
-            eq_instances: Vec::new(),
-            match_peer: None,
+            plugin_instances: Vec::new(),
             show_instances: false,
             ghost_peer: None,
             ghost_bands: Vec::new(),
@@ -532,16 +481,6 @@ fn next_ui_tick_task() -> Task<Message> {
         },
         |_| Message::UiTick,
     )
-}
-
-fn instance_label(track_name: &str, ordinal: u32, track_instance_count: usize) -> String {
-    if track_name.is_empty() {
-        format!("EQ #{ordinal}")
-    } else if track_instance_count > 1 {
-        format!("{track_name} #{ordinal}")
-    } else {
-        track_name.to_string()
-    }
 }
 
 fn update(state: &mut State, message: Message) -> Task<Message> {
@@ -692,32 +631,6 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                 end_gestures(state, index);
             }
         }
-        Message::SetBoolParam(id, value) => {
-            state.set_active_param(id, if value { 1.0 } else { 0.0 });
-            state.active_gesture_begin(id);
-            state.active_gesture_end(id);
-            if value
-                && let Some(band) = dyn_param_band(id)
-                && BandType::from(state.param(ParamId::para_type(band)) as u8)
-                    .supports_dynamic_target()
-            {
-                let gain = state.param(ParamId::para_gain(band)) as f32;
-                let range_id = ParamId::para_dyn_range(band);
-                state.set_active_param(range_id, (-gain).clamp(-24.0, 24.0) as f64);
-                state.active_gesture_begin(range_id);
-                state.active_gesture_end(range_id);
-            } else if !value
-                && let Some(band) = dyn_param_band(id)
-                && BandType::from(state.param(ParamId::para_type(band)) as u8)
-                    .supports_dynamic_target()
-            {
-                let threshold = state.param(ParamId::para_dyn_threshold(band)) as f32;
-                let gain_id = ParamId::para_gain(band);
-                state.set_active_param(gain_id, threshold.clamp(-24.0, 24.0) as f64);
-                state.active_gesture_begin(gain_id);
-                state.active_gesture_end(gain_id);
-            }
-        }
         Message::ReleaseParam(id) => {
             if state.active_gestures.remove(&id) {
                 state.active_gesture_end(id);
@@ -750,6 +663,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
                     state.set_active_param(tid, 1.0);
                     state.set_active_param(did, 0.0);
                     state.selected_band = Some(i);
+                    state.instances.set_band(i);
                     state.selection.clear();
                     state.selection.insert(i);
                     break;
@@ -759,6 +673,7 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::SelectBand(index) => {
             state.selected_band = Some(index);
+            state.instances.set_band(index);
             state.selection.clear();
             state.selection.insert(index);
         }
@@ -771,6 +686,9 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             } else {
                 state.selection.insert(index);
                 state.selected_band = Some(index);
+            }
+            if let Some(selected) = state.selected_band {
+                state.instances.set_band(selected);
             }
         }
         Message::CycleBandShape(index) => {
@@ -810,29 +728,6 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             state.selection.clear();
             state.active_mark_dirty();
         }
-        Message::SetChannels(mode) => {
-            state.set_active_param(ParamId::Channels, u32::from(mode) as f64);
-            if state.active_is_own() {
-                state.shared.sync_channels_from_params();
-                state.shared.request_audio_ports_rescan();
-            }
-            state.active_mark_dirty();
-        }
-        Message::TogglePreSpectrum => {
-            state.show_pre_spectrum = !state.show_pre_spectrum;
-        }
-        Message::TogglePostSpectrum => {
-            state.show_post_spectrum = !state.show_post_spectrum;
-        }
-        Message::ToggleFreeze => {
-            state.spectrum_frozen = !state.spectrum_frozen;
-        }
-        Message::SetDisplayRange(range) => {
-            state.display_range_db = range;
-        }
-        Message::SetTilt(tilt) => {
-            state.tilt_db_per_oct = tilt;
-        }
         Message::ToggleSketchMode => {
             state.sketch_mode = !state.sketch_mode;
         }
@@ -845,22 +740,76 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
             state.last_sketch = points;
             create_fitted_bands(state, &fitted);
         }
-        Message::SetMatchPeer(slot) => {
-            state.match_peer = Some(slot);
-        }
         Message::ToggleInstanceList => {
             state.show_instances = !state.show_instances;
             if !state.show_instances {
                 state.select_instance(state.shared.own_slot());
+                state.instances.select(state.shared.own_slot());
                 state.ghost_peer = None;
                 state.ghost_bands.clear();
             }
         }
         Message::SelectInstance(slot) => {
-            state.select_instance(slot);
+            state.instances.select(slot);
+            if state.plugin_instances.iter().any(|preview| {
+                preview.data.slot_index() == slot && preview.data.plugin_type == bus::PluginType::Eq
+            }) {
+                state.select_instance(slot);
+            } else {
+                state.selected_slot = slot;
+            }
+        }
+        Message::Instances(message) => {
+            if let instances::Message::SelectInstanceBand(slot, band) = &message
+                && *slot == state.shared.own_slot()
+            {
+                state.select_instance(*slot);
+                state.instances.select(*slot);
+                return update(state, Message::SelectBand(*band));
+            }
+            if let instances::Message::SetEqBandFreqGain(slot, band, freq, gain) = &message
+                && *slot == state.shared.own_slot()
+            {
+                let task = update(state, Message::SetBandFreqGain(*band, *freq, *gain));
+                state.instances.sync_own_eq_parameters(
+                    parameter_snapshot(&state.shared),
+                    levels_snapshot(&state.shared),
+                );
+                return task;
+            }
+            if let instances::Message::SetEqParam(slot, index, value) = &message
+                && *slot == state.shared.own_slot()
+                && let Some(id) = ParamId::from_raw(*index as u32)
+            {
+                let task = update(state, Message::SetParamImmediate(id, *value));
+                state.instances.sync_own_eq_parameters(
+                    parameter_snapshot(&state.shared),
+                    levels_snapshot(&state.shared),
+                );
+                return task;
+            }
+            if let instances::Message::CreateBand(slot, freq, gain) = &message
+                && *slot == state.shared.own_slot()
+            {
+                let task = update(state, Message::CreateBand(*freq, *gain));
+                state.instances.sync_own_eq_parameters(
+                    parameter_snapshot(&state.shared),
+                    levels_snapshot(&state.shared),
+                );
+                return task;
+            }
+            if matches!(&message, instances::Message::ApplyEqMatch) {
+                return update(state, Message::ApplyEqMatch);
+            }
+            if let instances::Message::SelectBand(band) = &message {
+                state.selected_band = Some(*band);
+                state.selection.clear();
+                state.selection.insert(*band);
+            }
+            instances::update(&mut state.instances, message);
         }
         Message::ApplyEqMatch => {
-            let Some(peer_slot) = state.match_peer else {
+            let Some(peer_slot) = state.instances.match_peer() else {
                 return Task::none();
             };
             let Some(peer) = state.eq_peers.iter().find(|p| p.slot_index() == peer_slot) else {
@@ -953,50 +902,58 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
         }
         Message::UiTick => {
             state.shared.refresh_track_info();
+            state.instances.sync_own_eq_parameters(
+                parameter_snapshot(&state.shared),
+                levels_snapshot(&state.shared),
+            );
+            state.instances.refresh();
+            state.instances.set_sample_rate(state.shared.sample_rate());
             state.refresh_active();
 
             let version = bus::registry_version();
             if version != state.last_registry_version {
                 let active_slot = state.active_slot();
                 state.bus_peers = bus::discover(|p| p.slot_index() != active_slot);
-                let mut instances = bus::discover(|p| p.plugin_type == bus::PluginType::Eq);
+                let mut instances = bus::discover(|p| {
+                    matches!(
+                        p.plugin_type,
+                        bus::PluginType::Eq
+                            | bus::PluginType::Compressor
+                            | bus::PluginType::Deesser
+                            | bus::PluginType::Gate
+                            | bus::PluginType::Limiter
+                    )
+                });
                 instances.sort_by_key(|data| (data.track_name(), data.slot_index()));
-                let track_counts = instances.iter().fold(
-                    std::collections::BTreeMap::<String, usize>::new(),
-                    |mut counts, data| {
-                        *counts.entry(data.track_name()).or_default() += 1;
-                        counts
-                    },
-                );
-                let mut ordinals = std::collections::BTreeMap::<String, u32>::new();
-                state.eq_instances = instances
+                state.plugin_instances = instances
                     .into_iter()
-                    .map(|data| {
-                        let track_name = data.track_name();
-                        let ordinal = ordinals.entry(track_name.clone()).or_default();
-                        *ordinal += 1;
-                        let label = instance_label(
-                            &track_name,
-                            *ordinal,
-                            track_counts.get(&track_name).copied().unwrap_or(1),
-                        );
-                        EqInstancePreview { data, label }
-                    })
+                    .map(|data| PluginInstancePreview { data })
                     .collect();
                 state.eq_peers = state
-                    .eq_instances
+                    .plugin_instances
                     .iter()
-                    .filter(|preview| preview.data.slot_index() != active_slot)
+                    .filter(|preview| {
+                        preview.data.plugin_type == bus::PluginType::Eq
+                            && preview.data.slot_index() != active_slot
+                    })
                     .map(|preview| preview.data)
                     .collect();
                 state.last_registry_version = version;
                 if !state.active_is_own()
                     && !state
-                        .eq_instances
+                        .plugin_instances
                         .iter()
                         .any(|preview| preview.data.slot_index() == active_slot)
                 {
                     state.select_instance(state.shared.own_slot());
+                }
+                if state.selected_slot != state.shared.own_slot()
+                    && !state
+                        .plugin_instances
+                        .iter()
+                        .any(|preview| preview.data.slot_index() == state.selected_slot)
+                {
+                    state.selected_slot = state.shared.own_slot();
                 }
             }
 
@@ -1057,17 +1014,6 @@ fn update(state: &mut State, message: Message) -> Task<Message> {
     Task::none()
 }
 
-const MIN_INSTANCE_PREVIEW_HEIGHT: f32 = 200.0;
-const INSTANCE_PREVIEW_SPACING: f32 = 8.0;
-
-fn instance_preview_height(viewport_height: f32, instance_count: usize) -> f32 {
-    if instance_count == 0 {
-        return MIN_INSTANCE_PREVIEW_HEIGHT;
-    }
-    let spacing = INSTANCE_PREVIEW_SPACING * instance_count.saturating_sub(1) as f32;
-    ((viewport_height - spacing) / instance_count as f32).max(MIN_INSTANCE_PREVIEW_HEIGHT)
-}
-
 fn response_canvas(state: &State) -> EqResponseCanvas {
     let p = |id: ParamId| state.param(id) as f32;
     let listen_band = state.active_listen_band();
@@ -1101,10 +1047,10 @@ fn response_canvas(state: &State) -> EqResponseCanvas {
         pre_spectrum_db: state.pre_spectrum_db,
         post_spectrum_db: state.post_spectrum_db,
         stereo: state.param_bool(ParamId::Channels),
-        show_pre: state.show_pre_spectrum,
-        show_post: state.show_post_spectrum,
-        tilt: state.tilt_db_per_oct,
-        display_range_db: state.display_range_db,
+        show_pre: state.instances.show_pre_spectrum(),
+        show_post: state.instances.show_post_spectrum(),
+        tilt: state.instances.tilt_db_per_oct(),
+        display_range_db: state.instances.display_range_db(),
         selected_band: state.selected_band,
         band_dyn_on,
         band_dyn_threshold,
@@ -1116,24 +1062,20 @@ fn response_canvas(state: &State) -> EqResponseCanvas {
     }
 }
 
-fn instance_response_canvas(state: &State, instance: &EqInstancePreview) -> EqResponseCanvas {
-    let slot = instance.data.slot_index();
-    if slot == state.active_slot() {
-        return response_canvas(state);
-    }
+pub(crate) struct PassiveResponseDisplay {
+    pub(crate) show_pre: bool,
+    pub(crate) show_post: bool,
+    pub(crate) tilt: f32,
+    pub(crate) display_range_db: f32,
+    pub(crate) sample_rate: f32,
+}
 
-    let (parameters, levels) = if slot == state.shared.own_slot() {
-        (
-            parameter_snapshot(&state.shared),
-            levels_snapshot(&state.shared),
-        )
-    } else {
-        let mut parameters = bus::EqParameters::default();
-        let mut levels = bus::EqLevels::default();
-        bus::read_eq_parameters(slot, &mut parameters);
-        bus::read_eq_levels(slot, &mut levels);
-        (parameters, levels)
-    };
+pub(crate) fn passive_response_canvas(
+    slot: u32,
+    parameters: &bus::EqParameters,
+    levels: &bus::EqLevels,
+    display: PassiveResponseDisplay,
+) -> EqResponseCanvas {
     let p = |id: ParamId| parameters.values[id.as_index()] as f32;
     let bands = (0..32)
         .map(|i| {
@@ -1161,14 +1103,14 @@ fn instance_response_canvas(state: &State, instance: &EqInstancePreview) -> EqRe
         pre_spectrum_db: levels.pre_spectrum,
         post_spectrum_db: levels.post_spectrum,
         stereo: p(ParamId::Channels) >= 0.5,
-        show_pre: state.show_pre_spectrum,
-        show_post: state.show_post_spectrum,
-        tilt: state.tilt_db_per_oct,
-        display_range_db: state.display_range_db,
+        show_pre: display.show_pre,
+        show_post: display.show_post,
+        tilt: display.tilt,
+        display_range_db: display.display_range_db,
         selected_band: None,
         band_dyn_on,
         band_dyn_threshold,
-        sample_rate: state.shared.sample_rate(),
+        sample_rate: display.sample_rate,
         listen_mode: false,
         collision_scores: [0.0; 32],
         band_gr_db: levels.band_gr_db,
@@ -1176,363 +1118,71 @@ fn instance_response_canvas(state: &State, instance: &EqInstancePreview) -> EqRe
     }
 }
 
-fn instances_view(state: &State) -> Element<'static, Message> {
-    let instances = state
-        .eq_instances
-        .iter()
-        .map(|instance| {
-            (
-                instance.label.clone(),
-                instance_response_canvas(state, instance),
-            )
-        })
-        .collect::<Vec<_>>();
-    responsive(move |size| {
-        let preview_height = instance_preview_height(size.height, instances.len());
-        let mut entries = column![].spacing(INSTANCE_PREVIEW_SPACING);
-        if instances.is_empty() {
-            entries = entries.push(text("No EQ instances discovered").size(12));
-        }
-        for (label, graph) in &instances {
-            let background = if graph.peer_slot.is_none() {
-                Color::from_rgb(0.16, 0.16, 0.18)
-            } else {
-                Color::from_rgb(0.11, 0.11, 0.12)
-            };
-            let label = container(text(label.clone()).size(12))
-                .width(Length::Fixed(116.0))
-                .height(Length::Fill)
-                .padding(4)
-                .align_y(Vertical::Center)
-                .style(move |_theme: &Theme| container::Style {
-                    background: Some(background.into()),
-                    ..container::Style::default()
-                });
-            let label: Element<'static, Message> = if let Some(slot) = graph.peer_slot {
-                mouse_area(label)
-                    .on_press(Message::SelectInstance(slot))
-                    .into()
-            } else {
-                label.into()
-            };
-            let content = row![label, eq_response_graph(graph.clone())]
-                .spacing(8)
-                .height(Length::Fixed(preview_height))
-                .align_y(Alignment::Center);
-            entries = entries.push(content);
-        }
-        scrollable(entries).height(Length::Fill).into()
-    })
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .into()
-}
-
 fn view(state: &State) -> Element<'_, Message> {
-    let p = |id: ParamId| state.param(id) as f32;
-
     let response = eq_response_graph(response_canvas(state));
 
-    let channels = p(ParamId::Channels).round() as u32;
-    let channels_selected = if channels >= 2 { 1 } else { 0 };
-    let channels_toggle =
-        horizontal_multi_toggler(["Mono", "Stereo"], channels_selected, |index| {
-            Message::SetChannels(if index >= 1 {
-                ChannelMode::Stereo
-            } else {
-                ChannelMode::Mono
-            })
-        });
-
-    let peer_slots: Vec<u32> = state.eq_peers.iter().map(|p| p.slot_index()).collect();
-    let analyzer_controls = row![
-        channels_toggle,
-        maolan_baseview::iced::widget::checkbox(state.show_pre_spectrum)
-            .label("Pre")
-            .on_toggle(|_| Message::TogglePreSpectrum),
-        maolan_baseview::iced::widget::checkbox(state.show_post_spectrum)
-            .label("Post")
-            .on_toggle(|_| Message::TogglePostSpectrum),
-        maolan_baseview::iced::widget::checkbox(state.spectrum_frozen)
-            .label("Freeze")
-            .on_toggle(|_| Message::ToggleFreeze),
-        text("Range").size(11),
-        maolan_baseview::iced::widget::pick_list(
-            vec![3.0_f32, 6.0, 12.0, 30.0],
-            Some(state.display_range_db),
-            Message::SetDisplayRange,
-        )
-        .width(Length::Fixed(70.0)),
-        text("Tilt").size(11),
-        maolan_baseview::iced::widget::pick_list(
-            vec![0.0_f32, 4.5],
-            Some(state.tilt_db_per_oct),
-            Message::SetTilt,
-        )
-        .width(Length::Fixed(70.0)),
-        text("Match").size(11),
-        maolan_baseview::iced::widget::pick_list(
-            peer_slots,
-            state.match_peer,
-            Message::SetMatchPeer,
-        )
-        .placeholder("EQ instance")
-        .width(Length::Fixed(110.0)),
-        maolan_baseview::iced::widget::button("Apply").on_press(Message::ApplyEqMatch),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
-
-    const PROCESSING_MODES: [&str; 3] = ["Zero Latency", "Natural Phase", "Linear Phase"];
-    const CHARACTERS: [&str; 3] = ["Clean", "Gentle", "Warm"];
-    let mode_idx = (p(ParamId::ProcessingMode).round() as usize).min(2);
-    let char_idx = (p(ParamId::Character).round() as usize).min(2);
-    let processing_controls = row![
-        text("Mode").size(11),
-        maolan_baseview::iced::widget::pick_list(
-            PROCESSING_MODES.to_vec(),
-            Some(PROCESSING_MODES[mode_idx]),
-            |m| {
-                let v = PROCESSING_MODES.iter().position(|x| *x == m).unwrap_or(0) as f32;
-                Message::SetParamImmediate(ParamId::ProcessingMode, v)
-            },
-        )
-        .width(Length::Fixed(120.0)),
-        text("Character").size(11),
-        maolan_baseview::iced::widget::pick_list(
-            CHARACTERS.to_vec(),
-            Some(CHARACTERS[char_idx]),
-            |c| {
-                let v = CHARACTERS.iter().position(|x| *x == c).unwrap_or(0) as f32;
-                Message::SetParamImmediate(ParamId::Character, v)
-            },
-        )
-        .width(Length::Fixed(95.0)),
-        maolan_baseview::iced::widget::checkbox(p(ParamId::AutoGain) >= 0.5)
-            .label("Auto Gain")
-            .on_toggle(|v| Message::SetBoolParam(ParamId::AutoGain, v)),
-        knob(
-            "Scale".to_string(),
-            ParamId::GainScale,
-            p(ParamId::GainScale),
-            "",
-            0.01,
-        ),
-        maolan_baseview::iced::widget::checkbox(p(ParamId::PhaseInvert) >= 0.5)
-            .label("Phase")
-            .on_toggle(|v| Message::SetBoolParam(ParamId::PhaseInvert, v)),
-        maolan_baseview::iced::widget::checkbox(state.sketch_mode)
-            .label("Sketch")
-            .on_toggle(|_| Message::ToggleSketchMode),
-        maolan_baseview::iced::widget::checkbox(state.show_instances)
-            .label("Instances")
-            .on_toggle(|_| Message::ToggleInstanceList),
-        maolan_baseview::iced::widget::button("Copy Bands").on_press(Message::CopyBands),
-        maolan_baseview::iced::widget::button("Paste Bands").on_press(Message::PasteBands),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
-
-    let main_display = if state.show_instances {
-        instances_view(state)
+    let main_display: Element<'_, Message> = if state.show_instances {
+        instances::view(&state.instances).map(Message::Instances)
     } else {
         response
     };
 
-    let knobs: Element<'_, Message> = if let Some(sb) = state.selected_band {
-        let band_type = BandType::from(p(ParamId::para_type(sb)) as u8);
-        let type_dropdown = maolan_baseview::iced::widget::pick_list(
-            BandType::ALL.to_vec(),
-            Some(band_type),
-            move |t| Message::SetParam(ParamId::para_type(sb), u8::from(t) as f32),
-        )
-        .placeholder("Shape")
-        .width(Length::Fixed(100.0));
-
-        let placement = match Placement::from(p(ParamId::para_placement(sb)) as u8) {
-            Placement::Left | Placement::Right => Placement::Stereo,
-            placement => placement,
-        };
-        let placement_dropdown = maolan_baseview::iced::widget::pick_list(
-            Placement::ALL.to_vec(),
-            Some(placement),
-            move |pl| Message::SetParam(ParamId::para_placement(sb), u8::from(pl) as f32),
-        )
-        .placeholder("Placement")
-        .width(Length::Fixed(85.0));
-
-        let slope = Slope::from(p(ParamId::para_slope(sb)) as u8);
-        let slope_dropdown = maolan_baseview::iced::widget::pick_list(
-            vec![
-                Slope::Db12,
-                Slope::Db24,
-                Slope::Db48,
-                Slope::Db96,
-                Slope::Brickwall,
-            ],
-            Some(slope),
-            move |s| Message::SetParam(ParamId::para_slope(sb), u8::from(s) as f32),
-        )
-        .placeholder("Slope")
-        .width(Length::Fixed(100.0));
-
-        let listen_checkbox =
-            maolan_baseview::iced::widget::checkbox(state.active_listen_band() == sb as u32)
-                .label("Listen")
-                .on_toggle(move |_| Message::ToggleListen(sb));
-
-        let dyn_on = state.param_bool(ParamId::para_dyn(sb));
-        let band_label = text(format!("Band {}", sb + 1))
-            .size(13)
-            .color(placement_color(p(ParamId::para_placement(sb)) as u8));
-        let mut controls = row![band_label, type_dropdown]
-            .spacing(12)
-            .align_y(Alignment::Center);
-        if channels > 1 {
-            controls = controls.push(placement_dropdown);
-        }
-        controls = controls.push(freq_knob(ParamId::para_freq(sb), p(ParamId::para_freq(sb))));
-
-        if band_type.dyn_capable() {
-            controls = controls.push(knob(
-                "Gain".to_string(),
-                ParamId::para_gain(sb),
-                p(ParamId::para_gain(sb)),
-                "dB",
-                0.1,
-            ));
-        }
-
-        controls = controls.push(knob(
-            "Q".to_string(),
-            ParamId::para_q(sb),
-            p(ParamId::para_q(sb)),
-            "",
-            0.01,
-        ));
-
-        if matches!(band_type, BandType::LowCut | BandType::HighCut) {
-            controls = controls.push(slope_dropdown);
-        }
-
-        if band_type.dyn_capable() {
-            let dyn_checkbox = maolan_baseview::iced::widget::checkbox(dyn_on)
-                .label("Dyn")
-                .on_toggle(move |v| Message::SetBoolParam(ParamId::para_dyn(sb), v));
-            controls = controls.push(dyn_checkbox);
-            if dyn_on {
-                let source = if p(ParamId::para_dyn_source(sb)) >= 0.5 {
-                    DynSource::External
-                } else {
-                    DynSource::Internal
-                };
-                let source_dropdown = maolan_baseview::iced::widget::pick_list(
-                    vec![DynSource::Internal, DynSource::External],
-                    Some(source),
-                    move |s| {
-                        Message::SetBoolParam(
-                            ParamId::para_dyn_source(sb),
-                            matches!(s, DynSource::External),
-                        )
-                    },
-                )
-                .placeholder("SC")
-                .width(Length::Fixed(95.0));
-                let spectral_on = p(ParamId::para_dyn_mode(sb)) >= 0.5;
-                let mode_dropdown = maolan_baseview::iced::widget::pick_list(
-                    vec!["Band", "Spectral"],
-                    Some(if spectral_on { "Spectral" } else { "Band" }),
-                    move |m| Message::SetBoolParam(ParamId::para_dyn_mode(sb), m == "Spectral"),
-                )
-                .placeholder("Mode")
-                .width(Length::Fixed(95.0));
-                controls = controls
-                    .push(mode_dropdown)
-                    .push(knob(
-                        "Ratio".to_string(),
-                        ParamId::para_dyn_ratio(sb),
-                        p(ParamId::para_dyn_ratio(sb)),
-                        ":1",
-                        0.1,
-                    ))
-                    .push(knob(
-                        "Knee".to_string(),
-                        ParamId::para_dyn_knee(sb),
-                        p(ParamId::para_dyn_knee(sb)),
-                        "dB",
-                        0.1,
-                    ));
-                if !band_type.supports_dynamic_target() {
-                    controls = controls.push(knob(
-                        "Range".to_string(),
-                        ParamId::para_dyn_range(sb),
-                        p(ParamId::para_dyn_range(sb)),
-                        "dB",
-                        0.1,
-                    ));
-                }
-                controls = controls
-                    .push(knob(
-                        "Attack".to_string(),
-                        ParamId::para_dyn_attack(sb),
-                        p(ParamId::para_dyn_attack(sb)),
-                        "ms",
-                        0.1,
-                    ))
-                    .push(knob(
-                        "Release".to_string(),
-                        ParamId::para_dyn_release(sb),
-                        p(ParamId::para_dyn_release(sb)),
-                        "ms",
-                        1.0,
-                    ))
-                    .push(source_dropdown);
-            }
-        }
-
-        controls = controls
-            .push(listen_checkbox)
-            .push(maolan_baseview::iced::widget::button("Delete").on_press(Message::DeleteBand));
-        controls.into()
-    } else {
-        let hint = if state.sketch_mode {
-            "Sketch ON: drag on the display to draw a curve, release to create bands"
-        } else {
-            "Double-click: new band · tick Sketch to draw a curve · wheel on node: Q"
-        };
-        row![text(hint).size(12)]
-            .spacing(20)
-            .align_y(Alignment::Center)
-            .into()
-    };
     let meter_channels = if state.param_bool(ParamId::Channels) {
         2
     } else {
         1
     };
 
+    let input_gain = instances::input_gain_slider(&state.instances).map(Message::Instances);
+    let output_gain = instances::output_gain_slider(&state.instances).map(Message::Instances);
     let display_row = row![
-        gain_slider(ParamId::InputGain, p(ParamId::InputGain), "dB", 0.1,),
+        input_gain,
         vertical_ticks(),
         vu_meter(meter_channels, state.active_levels.input),
         main_display,
         vu_meter(meter_channels, state.active_levels.output),
         vertical_ticks(),
-        gain_slider(ParamId::OutputGain, p(ParamId::OutputGain), "dB", 0.1,),
+        output_gain,
     ]
     .spacing(8)
     .height(Length::Fill)
     .align_y(Alignment::Center);
 
-    let content = column![
-        preset::bar(&state.preset_ui),
+    let mut content = column![
+        preset::bar_with(
+            &state.preset_ui,
+            row![
+                maolan_baseview::iced::widget::checkbox(state.sketch_mode)
+                    .label("Sketch")
+                    .on_toggle(|_| Message::ToggleSketchMode),
+                maolan_baseview::iced::widget::button("Copy Bands").on_press(Message::CopyBands),
+                maolan_baseview::iced::widget::button("Paste Bands").on_press(Message::PasteBands),
+                maolan_baseview::iced::widget::checkbox(state.show_instances)
+                    .label("Instances")
+                    .on_toggle(|_| Message::ToggleInstanceList),
+            ]
+            .spacing(12)
+            .align_y(Alignment::Center)
+            .into(),
+        ),
         display_row,
-        analyzer_controls,
-        processing_controls,
-        knobs
     ]
     .spacing(14)
+    .width(Length::Fill)
     .align_x(Alignment::Center);
+    if state.show_instances {
+        content = content.push(
+            container(instances::controls_view(&state.instances).map(Message::Instances))
+                .width(Length::Fill)
+                .height(Length::Fixed(230.0)),
+        );
+    } else {
+        content = content.push(
+            container(instances::eq_controls(&state.instances).map(Message::Instances))
+                .width(Length::Fill)
+                .height(Length::Fixed(230.0)),
+        );
+    }
 
     container(content)
         .padding(16)
@@ -1550,7 +1200,7 @@ enum DragTarget {
 }
 
 #[derive(Default, Debug)]
-struct EqResponseState {
+pub(crate) struct EqResponseState {
     dragging: Option<DragTarget>,
     hover_pos: Option<Point>,
     drag_last_pos: Option<Point>,
@@ -1565,7 +1215,7 @@ struct EqResponseState {
 type BandView = (usize, f32, f32, f32, bool, u8, u8, u8);
 
 #[derive(Clone)]
-struct EqResponseCanvas {
+pub(crate) struct EqResponseCanvas {
     bands: Vec<BandView>,
     selection: HashSet<usize>,
     sketch_mode: bool,
@@ -1754,15 +1404,24 @@ impl Program<Message> for EqResponseCanvas {
         bounds: Rectangle,
         cursor: mouse::Cursor,
     ) -> Option<CanvasAction<Message>> {
-        if self.peer_slot.is_some() {
-            return None;
-        }
         let local_bounds = Rectangle {
             x: 0.0,
             y: 0.0,
             width: bounds.width,
             height: bounds.height,
         };
+        if self.peer_slot.is_some()
+            && !matches!(
+                event,
+                Event::Mouse(
+                    mouse::Event::ButtonPressed(mouse::Button::Left)
+                        | mouse::Event::ButtonReleased(mouse::Button::Left)
+                        | mouse::Event::CursorMoved { .. }
+                ) | Event::Keyboard(keyboard::Event::ModifiersChanged(_))
+            )
+        {
+            return None;
+        }
         let hit_dot = |p: Point| -> Option<(usize, bool)> {
             let mut closest = None;
             let mut best_d2 = 12.0_f32 * 12.0_f32;
@@ -2199,7 +1858,7 @@ impl Program<Message> for EqResponseCanvas {
         }
 
         // Piano key markers along the top (Q4-style piano display).
-        for midi in 21..=108_i32 {
+        for midi in 21..=132_i32 {
             let freq = 440.0 * ((midi - 69) as f32 / 12.0).exp2();
             if !(Self::F_MIN..=Self::F_MAX).contains(&freq) {
                 continue;
@@ -2957,7 +2616,7 @@ impl Program<Message> for EqResponseCanvas {
     }
 }
 
-fn eq_response_graph(graph: EqResponseCanvas) -> Element<'static, Message> {
+pub(crate) fn eq_response_graph(graph: EqResponseCanvas) -> Element<'static, Message> {
     canvas(graph)
         .width(Length::Fill)
         .height(Length::Fill)
@@ -2966,87 +2625,6 @@ fn eq_response_graph(graph: EqResponseCanvas) -> Element<'static, Message> {
 
 fn theme(_state: &State) -> Theme {
     Theme::TokyoNight
-}
-
-fn knob(
-    label: String,
-    id: ParamId,
-    value: f32,
-    units: &'static str,
-    step: f32,
-) -> Element<'static, Message> {
-    let def = PARAMS[id.as_index()];
-    let value_text = if units.is_empty() {
-        format!("{value:.2}")
-    } else if units == "Hz" {
-        format!("{value:.0} {units}")
-    } else {
-        format!("{value:.1} {units}")
-    };
-
-    maolan_widgets::knob::knob(
-        Knob {
-            label,
-            value,
-            range: def.min as f32..=def.max as f32,
-            default: def.default as f32,
-            step,
-            value_text,
-            assigned: false,
-        },
-        move |v| Message::SetParam(id, v),
-        Message::ReleaseParam(id),
-    )
-}
-
-fn gain_slider(
-    id: ParamId,
-    value: f32,
-    units: &'static str,
-    step: f32,
-) -> Element<'static, Message> {
-    let def = PARAMS[id.as_index()];
-    let value_text = if units.is_empty() {
-        format!("{value:.2}")
-    } else {
-        format!("{value:.1} {units}")
-    };
-
-    vertical_slider(
-        VerticalSlider {
-            value,
-            range: def.min as f32..=def.max as f32,
-            default: def.default as f32,
-            step,
-            value_text,
-        },
-        move |v| Message::SetParam(id, v),
-        Message::ReleaseParam(id),
-    )
-}
-
-fn freq_to_norm(freq_hz: f32) -> f32 {
-    let f_min = 20.0_f32;
-    let f_mid = 1000.0_f32;
-    let f_max = 20_000.0_f32;
-    let f = freq_hz.max(f_min).min(f_max);
-    if f <= f_mid {
-        0.5 * ((f / f_min).ln() / (f_mid / f_min).ln())
-    } else {
-        0.5 + 0.5 * ((f / f_mid).ln() / (f_max / f_mid).ln())
-    }
-}
-
-fn norm_to_freq(norm: f32) -> f32 {
-    let f_min = 20.0_f32;
-    let f_mid = 1000.0_f32;
-    let f_max = 20_000.0_f32;
-    let t = norm.clamp(0.0, 1.0);
-    if t <= 0.5 {
-        f_min * (f_mid / f_min).powf(t / 0.5)
-    } else {
-        f_mid * (f_max / f_mid).powf((t - 0.5) / 0.5)
-    }
 }
 
 fn format_freq(freq_hz: f32) -> String {
@@ -3099,10 +2677,6 @@ fn gain_param_band(id: ParamId) -> Option<usize> {
     band_param_index(id, ParamId::para_gain(0).as_index(), 3, 32)
 }
 
-fn dyn_param_band(id: ParamId) -> Option<usize> {
-    band_param_index(id, ParamId::para_dyn(0).as_index(), 1, 32)
-}
-
 /// Creates bands from a fitted shape list (EQ Sketch and EQ Match share
 /// this), filling free band slots through the active-instance parameter path.
 fn create_fitted_bands(state: &mut State, fitted: &[(u8, f32, f32, f32, u8)]) {
@@ -3116,6 +2690,7 @@ fn create_fitted_bands(state: &mut State, fitted: &[(u8, f32, f32, f32, u8)]) {
                 state.set_active_param(ParamId::para_type(i), shape as f64);
                 state.set_active_param(ParamId::para_slope(i), slope as f64);
                 state.selected_band = Some(i);
+                state.instances.set_band(i);
                 state.selection.clear();
                 state.selection.insert(i);
                 break;
@@ -3369,7 +2944,10 @@ fn fit_curve_bands(
 
 /// EQ Match: resamples the peer/own spectrum difference onto the fit grid
 /// and fits shelves at the edges plus pursuit bells.
-fn fit_match_bands(diff: &[f32; SPECTRUM_BINS], sample_rate: f32) -> Vec<(u8, f32, f32, f32, u8)> {
+pub(crate) fn fit_match_bands(
+    diff: &[f32; SPECTRUM_BINS],
+    sample_rate: f32,
+) -> Vec<(u8, f32, f32, f32, u8)> {
     let mut curve = [0.0_f32; FIT_N];
     for (i, c) in curve.iter_mut().enumerate() {
         let src = i as f32 / (FIT_N - 1) as f32 * (SPECTRUM_BINS - 1) as f32;
@@ -3425,30 +3003,10 @@ fn freq_to_note(freq: f32) -> String {
         return String::new();
     }
     let midi = (69.0 + 12.0 * (freq / 440.0).log2()).round() as i32;
-    if !(0..=127).contains(&midi) {
+    if midi < 0 {
         return String::new();
     }
     format!("{}{}", NOTE_NAMES[(midi % 12) as usize], midi / 12 - 1)
-}
-
-fn freq_knob(id: ParamId, value_hz: f32) -> Element<'static, Message> {
-    let def = PARAMS[id.as_index()];
-    let value_norm = freq_to_norm(value_hz);
-    let default_norm = freq_to_norm(def.default as f32);
-
-    maolan_widgets::knob::knob(
-        Knob {
-            label: "Freq".to_string(),
-            value: value_norm,
-            range: 0.0..=1.0,
-            default: default_norm,
-            step: 0.001,
-            value_text: String::new(),
-            assigned: false,
-        },
-        move |n| Message::SetParam(id, norm_to_freq(n)),
-        Message::ReleaseParam(id),
-    )
 }
 
 fn build_app(shared: Arc<SharedState<ParamId>>) -> impl maolan_baseview::iced::Program {
@@ -3674,23 +3232,40 @@ unsafe impl Send for AnyWindowHandle {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::eq::params::ParamStore;
+    use crate::eq::params::{PARAMS, ParamStore};
 
     #[test]
-    fn instance_previews_expand_until_they_need_a_scrollbar() {
-        assert_eq!(instance_preview_height(480.0, 1), 480.0);
-        assert_eq!(instance_preview_height(480.0, 2), 236.0);
-        assert_eq!(instance_preview_height(480.0, 3), 200.0);
-        assert!(3.0 * instance_preview_height(480.0, 3) + 2.0 * 8.0 > 480.0);
+    fn instance_double_click_updates_own_eq_and_survives_ui_tick() {
+        let shared = Arc::new(SharedState::new(
+            ParamStore::new(&PARAMS),
+            std::ptr::null(),
+            2,
+        ));
+        shared.own_slot.store(u32::MAX, Ordering::Release);
+        let (mut state, _task) = init(shared.clone());
+
+        let _ = update(
+            &mut state,
+            Message::Instances(instances::Message::CreateBand(u32::MAX, 1_000.0, 6.0)),
+        );
+
+        assert!(shared.params.get_bool(ParamId::para_on(0)));
+        assert_eq!(shared.params.get(ParamId::para_freq(0)), 1_000.0);
+        assert_eq!(shared.params.get(ParamId::para_gain(0)), 6.0);
+        assert_eq!(state.selected_band, Some(0));
+        assert_eq!(state.instances.band(), 0);
+
+        let _ = update(&mut state, Message::UiTick);
+        assert_eq!(state.instances.value(ParamId::para_on(0).as_index()), 1.0);
+        assert_eq!(state.instances.value(ParamId::para_gain(0).as_index()), 6.0);
     }
 
     #[test]
-    fn instance_labels_number_only_tracks_with_multiple_eqs() {
-        assert_eq!(instance_label("Guitar", 1, 1), "Guitar");
-        assert_eq!(instance_label("Guitar", 2, 3), "Guitar #2");
-        assert_eq!(instance_label("Guitar", 3, 3), "Guitar #3");
-        assert_eq!(instance_label("", 1, 1), "EQ #1");
-        assert_eq!(instance_label("", 2, 1), "EQ #2");
+    fn note_names_cover_the_full_twenty_khz_range() {
+        let c10 = 440.0 * 2.0_f32.powf((132 - 69) as f32 / 12.0);
+        assert!(c10 < 20_000.0);
+        assert_eq!(freq_to_note(c10), "C10");
+        assert!(!freq_to_note(20_000.0).is_empty());
     }
 
     fn smooth_curve(center_freq: f32, depth: f32) -> Vec<(f32, f32)> {
